@@ -1,18 +1,22 @@
-import Badge from "@/components/ui/Badge";
+import SolveList from "@/components/solves/SolveList";
 import Stat from "@/components/ui/Stat";
 import Sparkline from "./Sparkline";
 import { averageHint, formatSolveTime } from "@/lib/format";
-import { calculateAo5, calculateAo12, effectiveTime, SolveResult } from "@/lib/statistics";
+import type { SolveEntry, SolveSummary } from "@/lib/solves";
+import { calculateAo5, calculateAo12, effectiveTime } from "@/lib/statistics";
 
 interface StatisticsDashboardProps {
   /** Chronological order, oldest first — the averages read from the end. */
-  solves: SolveResult[];
+  solves: SolveEntry[];
+  /** По всей истории, а не по выборке; null — база не ответила, плиток нет. */
+  summary?: SolveSummary | null;
 }
 
-export default function StatisticsDashboard({ solves }: StatisticsDashboardProps) {
+const count = new Intl.NumberFormat("ru-RU");
+
+export default function StatisticsDashboard({ solves, summary = null }: StatisticsDashboardProps) {
   const ao5 = calculateAo5(solves);
   const ao12 = calculateAo12(solves);
-  const recent = solves.map((solve, index) => ({ solve, number: index + 1 })).reverse();
 
   // DNF приходит как Infinity — спарклайн его пропускает, не разрывая линию.
   const progress = solves.map(effectiveTime);
@@ -33,6 +37,12 @@ export default function StatisticsDashboard({ solves }: StatisticsDashboardProps
           hint={averageHint(solves.length, 12)}
           testId="ao12"
         />
+        {summary && (
+          <>
+            <Stat label="Лучшая" value={formatSolveTime(summary.best)} testId="best" />
+            <Stat label="Всего сборок" value={count.format(summary.total)} testId="total" />
+          </>
+        )}
       </div>
 
       {hasProgressLine && (
@@ -47,29 +57,12 @@ export default function StatisticsDashboard({ solves }: StatisticsDashboardProps
           Последние сборки
         </h2>
 
-        {recent.length === 0 ? (
+        {solves.length === 0 ? (
           <p className="px-4 py-6 text-center text-muted">
             Нет данных для отображения
           </p>
         ) : (
-          <ul data-testid="solve-list">
-            {recent.map(({ solve, number }) => (
-              <li
-                key={solve.id ?? number}
-                className="flex items-center justify-between border-b px-4 py-2 last:border-b-0"
-              >
-                <span className="text-sm text-muted">Сборка №{number}</span>
-                <span className="flex items-center gap-2 font-mono tabular-nums">
-                  <span className={solve.isDNF ? "text-danger" : undefined}>
-                    {formatSolveTime(effectiveTime(solve))}
-                  </span>
-                  {!solve.isDNF && solve.isPlusTwo && (
-                    <Badge tone="warning">+2</Badge>
-                  )}
-                </span>
-              </li>
-            ))}
-          </ul>
+          <SolveList solves={solves} />
         )}
       </div>
     </div>

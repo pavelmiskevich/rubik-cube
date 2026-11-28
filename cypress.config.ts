@@ -19,7 +19,8 @@ import { defineConfig } from "cypress";
 export interface UserSnapshot {
   users: number;
   trainingSessions: number;
-  solves: { timeMs: number; lessonSlug: string | null }[];
+  /** createdAtMs — миллисекунды эпохи: им подписана сборка в списках. */
+  solves: { timeMs: number; lessonSlug: string | null; createdAtMs: number }[];
   progress: { lessonSlug: string; stepIndex: number; completed: boolean }[];
 }
 
@@ -39,8 +40,16 @@ async function userSnapshot(email: string): Promise<UserSnapshot> {
       'SELECT count(*) FROM "TrainingSession" WHERE "userId" = ANY($1)',
       [ids]
     );
-    const solves = await client.query<{ timeMs: number; lessonSlug: string | null }>(
-      `SELECT s."timeMs", s."lessonSlug" FROM "Solve" s
+    // Момент — числом из базы, а не Date: pg читает timestamp без пояса как
+    // местное время машины, и проверка зависела бы от её часового пояса.
+    const solves = await client.query<{
+      timeMs: number;
+      lessonSlug: string | null;
+      createdAtMs: string;
+    }>(
+      `SELECT s."timeMs", s."lessonSlug",
+              (extract(epoch from s."createdAt") * 1000)::bigint AS "createdAtMs"
+         FROM "Solve" s
          JOIN "TrainingSession" t ON t.id = s."trainingSessionId"
         WHERE t."userId" = ANY($1)
         ORDER BY s."createdAt", s.id`,
@@ -54,7 +63,7 @@ async function userSnapshot(email: string): Promise<UserSnapshot> {
     return {
       users: ids.length,
       trainingSessions: Number(sessions.rows[0].count),
-      solves: solves.rows,
+      solves: solves.rows.map((row) => ({ ...row, createdAtMs: Number(row.createdAtMs) })),
       progress: progress.rows,
     };
   } finally {

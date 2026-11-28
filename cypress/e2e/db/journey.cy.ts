@@ -183,11 +183,16 @@ describe("Путь человека с базой", () => {
       expect(solves.every((solve) => solve.lessonSlug === null), "свободные сборки").to.eq(true);
       const times = solves.map((solve) => solve.timeMs);
       cy.get('[data-testid="ao5"]').should("have.text", ao5(times));
-      // Список — свежие сверху, время как в базе.
+      cy.get('[data-testid="best"]').should("have.text", formatSeconds(Math.min(...times)));
+      cy.get('[data-testid="total"]').should("have.text", "5");
+      // Список — свежие сверху, время как в базе, подпись — момент сборки (#123).
       cy.get('[data-testid="solve-list"] li').each(($item, index) => {
-        const ms = times[times.length - 1 - index];
-        expect($item.text()).to.contain(`Сборка №${times.length - index}`);
-        expect($item.text()).to.contain(formatSeconds(ms));
+        const solve = solves[solves.length - 1 - index];
+        expect($item.find("time").attr("datetime")).to.eq(
+          new Date(solve.createdAtMs).toISOString()
+        );
+        expect($item.find("time").text()).to.match(/^(сегодня|вчера), \d{2}:\d{2}$/);
+        expect($item.text()).to.contain(formatSeconds(solve.timeMs));
       });
     });
     // Урока ни у одной сборки нет — выбора урока нет.
@@ -224,6 +229,8 @@ describe("Путь человека с базой", () => {
     cy.location("search").should("eq", "?lesson=paired-layers");
     cy.get('[data-testid="solve-list"] li').should("have.length", 1);
     cy.get('[data-testid="ao5"]').should("have.text", "ещё 4 до Ao5");
+    // Сводка — по тому же фильтру урока.
+    cy.get('[data-testid="total"]').should("have.text", "1");
 
     cy.log("**Выход и ещё шаг без входа**");
     cy.visit("/profile");

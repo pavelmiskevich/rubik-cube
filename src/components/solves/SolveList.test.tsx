@@ -1,0 +1,60 @@
+/**
+ * @jest-environment jsdom
+ */
+
+import { render, screen, within } from "@testing-library/react";
+import SolveList from "./SolveList";
+import { formatSolveDate } from "@/lib/format";
+import type { SolveEntry } from "@/lib/solves";
+
+const MINUTE = 60_000;
+
+/** `count` сборок по минуте друг за другом, последняя — только что. */
+function history(count: number): SolveEntry[] {
+  const now = Date.now();
+  return Array.from({ length: count }, (_, index) => ({
+    id: String(index),
+    timeMs: 10_000 + index,
+    createdAt: new Date(now - (count - 1 - index) * MINUTE),
+  }));
+}
+
+describe("SolveList", () => {
+  it("свежие сверху, каждая подписана своим моментом", () => {
+    const solves = history(3);
+    render(<SolveList solves={solves} />);
+
+    const items = within(screen.getByTestId("solve-list")).getAllByRole("listitem");
+    expect(items.map((item) => item.querySelector("time")?.dateTime)).toEqual(
+      [...solves].reverse().map((solve) => solve.createdAt.toISOString())
+    );
+  });
+
+  it("подпись не зависит от места в выборке, когда сборок больше двухсот", () => {
+    // #123: номер считался по месту в выборке и у 205-й сборки застревал на 200.
+    const solves = history(205);
+    render(<SolveList solves={solves.slice(-200)} />);
+
+    const newest = within(screen.getByTestId("solve-list")).getAllByRole("listitem")[0];
+    const at = solves[204].createdAt;
+    expect(newest.textContent).toContain(formatSolveDate(at, new Date()));
+    expect(newest.textContent).not.toMatch(/№/);
+  });
+
+  it("показывает время с учётом штрафа и DNF", () => {
+    const [plusTwo, dnf] = history(2);
+    render(
+      <SolveList
+        solves={[
+          { ...plusTwo, timeMs: 9000, isPlusTwo: true },
+          { ...dnf, isDNF: true },
+        ]}
+      />
+    );
+
+    const [first, second] = within(screen.getByTestId("solve-list")).getAllByRole("listitem");
+    expect(first.textContent).toContain("DNF");
+    expect(second.textContent).toContain("11.00");
+    expect(second.textContent).toContain("+2");
+  });
+});
