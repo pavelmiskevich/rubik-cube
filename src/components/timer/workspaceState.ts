@@ -1,10 +1,10 @@
-import type { SolveResult } from "@/lib/statistics";
+import type { SolveEntry } from "@/lib/solves";
 
 export type TimerState = "IDLE" | "READY" | "RUNNING" | "STOPPED";
 
 export interface WorkspaceState {
   /** Хронологический порядок: средние читают окно с конца. */
-  solves: SolveResult[];
+  solves: SolveEntry[];
   /** Меняется — ScrambleDisplay выдаёт новый скрамбл. */
   refreshToken: number;
   /** Во время замера обвязка гаснет. */
@@ -13,9 +13,10 @@ export interface WorkspaceState {
 
 export type WorkspaceEvent =
   | { type: "timer-state"; state: TimerState }
-  | { type: "solve"; timeMs: number };
+  /** Момент сборки приходит с событием: редьюсер остаётся чистым. */
+  | { type: "solve"; timeMs: number; createdAt: Date };
 
-export function initialWorkspaceState(solves: SolveResult[]): WorkspaceState {
+export function initialWorkspaceState(solves: SolveEntry[]): WorkspaceState {
   return { solves, refreshToken: 0, focused: false };
 }
 
@@ -39,6 +40,9 @@ export function workspaceReducer(
           event.state === "STOPPED" ? state.refreshToken + 1 : state.refreshToken,
       };
     case "solve":
-      return { ...state, solves: [...state.solves, { timeMs: event.timeMs }] };
+      return {
+        ...state,
+        solves: [...state.solves, { timeMs: event.timeMs, createdAt: event.createdAt }],
+      };
   }
 }

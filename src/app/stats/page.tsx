@@ -1,7 +1,11 @@
 import Link from "next/link";
 import { auth } from "@/auth";
 import { selectedStatsLesson, statsLessonOptions } from "@/lib/practiceLesson";
-import { getSolveLessonSlugsForUser, getSolvesForUser } from "@/lib/solves";
+import {
+  getSolveLessonSlugsForUser,
+  getSolveSummaryForUser,
+  getSolvesForUser,
+} from "@/lib/solves";
 import LessonFilter from "@/components/dashboard/LessonFilter";
 import StatisticsDashboard from "@/components/dashboard/StatisticsDashboard";
 import Button from "@/components/ui/Button";
@@ -45,10 +49,12 @@ export default async function StatsPage({
   const selected = selectedStatsLesson((await searchParams).lesson, lessons);
   // Средние, спарклайн и список считаются тем же дашбордом, только по
   // отфильтрованным сборкам: правила WCA в statistics.ts не знают об уроках.
-  const solves = await getSolvesForUser(
-    userId,
-    selected ? { lessonSlug: selected.slug } : {}
-  );
+  // Сводка — по тому же фильтру, но по всей истории, а не по выборке.
+  const filter = selected ? { lessonSlug: selected.slug } : {};
+  const [solves, summary] = await Promise.all([
+    getSolvesForUser(userId, filter),
+    getSolveSummaryForUser(userId, filter),
+  ]);
 
   if (solves.length === 0) {
     return (
@@ -68,7 +74,7 @@ export default async function StatsPage({
     <div className="space-y-8">
       <h1 className="text-3xl font-bold">Статистика</h1>
       {lessons.length > 0 && <LessonFilter lessons={lessons} selected={selected} />}
-      <StatisticsDashboard solves={solves} />
+      <StatisticsDashboard solves={solves} summary={summary} />
     </div>
   );
 }

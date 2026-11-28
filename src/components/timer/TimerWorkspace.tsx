@@ -8,20 +8,16 @@ import {
   workspaceReducer,
   type TimerState,
 } from "./workspaceState";
-import Badge from "@/components/ui/Badge";
+import SolveList from "@/components/solves/SolveList";
 import Stat from "@/components/ui/Stat";
 import { formatSolveTime } from "@/lib/format";
-import {
-  calculateAo5,
-  calculateAo12,
-  effectiveTime,
-  type SolveResult,
-} from "@/lib/statistics";
+import type { SolveEntry } from "@/lib/solves";
+import { calculateAo5, calculateAo12 } from "@/lib/statistics";
 
 interface TimerWorkspaceProps {
   canSave: boolean;
   /** История из базы: средние считаются с учётом прошлых тренировок. */
-  initialSolves?: SolveResult[];
+  initialSolves?: SolveEntry[];
   /** Урок, который тренируется (`/timer?lesson=`); сборки сохраняются с ним. */
   lessonSlug?: string;
 }
@@ -51,7 +47,7 @@ export default function TimerWorkspace({
   }, []);
 
   const handleSolve = useCallback((timeMs: number) => {
-    dispatch({ type: "solve", timeMs });
+    dispatch({ type: "solve", timeMs, createdAt: new Date() });
   }, []);
 
   // Во время замера на экране не остаётся ничего, кроме цифр.
@@ -63,7 +59,6 @@ export default function TimerWorkspace({
   }, [state.focused]);
 
   const solves = state.solves;
-  const recent = solves.map((solve, index) => ({ solve, number: index + 1 })).reverse();
 
   return (
     <div className="space-y-8">
@@ -83,27 +78,12 @@ export default function TimerWorkspace({
           <Stat label="Ao12" value={formatSolveTime(calculateAo12(solves))} testId="ao12" />
         </div>
 
-        {recent.length > 0 && (
+        {solves.length > 0 && (
           <div className="rounded-card border bg-surface">
             <h2 className="border-b px-4 py-3 text-sm font-semibold">
               Последние сборки
             </h2>
-            <ul data-testid="solve-list">
-              {recent.map(({ solve, number }) => (
-                <li
-                  key={solve.id ?? number}
-                  className="flex items-center justify-between border-b px-4 py-2 last:border-b-0"
-                >
-                  <span className="text-sm text-muted">Сборка №{number}</span>
-                  <span className="flex items-center gap-2 font-mono tabular-nums">
-                    <span className={solve.isDNF ? "text-danger" : undefined}>
-                      {formatSolveTime(effectiveTime(solve))}
-                    </span>
-                    {!solve.isDNF && solve.isPlusTwo && <Badge tone="warning">+2</Badge>}
-                  </span>
-                </li>
-              ))}
-            </ul>
+            <SolveList solves={solves} />
           </div>
         )}
       </div>

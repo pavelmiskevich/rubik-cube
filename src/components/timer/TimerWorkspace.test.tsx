@@ -105,6 +105,7 @@ describe("TimerWorkspace: средние и фокус", () => {
     const history = [10_000, 11_000, 12_000, 13_000].map((timeMs, index) => ({
       id: String(index),
       timeMs,
+      createdAt: new Date(Date.now() - (4 - index) * 60_000),
     }));
     render(<TimerWorkspace canSave={false} initialSolves={history} />);
 
@@ -115,6 +116,8 @@ describe("TimerWorkspace: средние и фокус", () => {
     // Отбрасываются 10 и 14, среднее из 11, 12 и 13.
     expect(screen.getByTestId("ao5").textContent).toBe("12.00");
     expect(screen.getByTestId("solve-list").children).toHaveLength(5);
+    // Новая сборка — сверху и подписана сегодняшним днём.
+    expect(screen.getByTestId("solve-list").children[0].textContent).toMatch(/^сегодня, /);
   });
 
   it("гасит обвязку на время замера", async () => {
