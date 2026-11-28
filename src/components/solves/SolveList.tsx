@@ -34,11 +34,11 @@ function SolveDate({ at }: { at: Date }) {
  * Последние сборки, свежие сверху. Общая для таймера и статистики, чтобы
  * подпись и разметка времени не расходились между экранами.
  */
-export default function SolveList({ solves }: { solves: SolveEntry[] }) {
+export default function SolveList({ solves }: { solves: (SolveEntry & { key?: string })[] }) {
   return (
     <ul data-testid="solve-list">
       {solves
-        .map((solve, index) => ({ solve, key: solve.id ?? `new-${index}` }))
+        .map((solve, index) => ({ solve, key: solve.key ?? solve.id ?? `new-${index}` }))
         .reverse()
         .map(({ solve, key }) => (
           <li

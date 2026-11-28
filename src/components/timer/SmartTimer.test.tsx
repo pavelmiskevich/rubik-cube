@@ -24,7 +24,7 @@ beforeEach(() => {
   now = 1000;
   jest.spyOn(performance, "now").mockImplementation(() => now);
   saveSolveMock.mockReset();
-  saveSolveMock.mockResolvedValue({ success: true });
+  saveSolveMock.mockResolvedValue({ success: true, id: "solve-1" });
 });
 
 afterEach(() => {
@@ -111,7 +111,7 @@ describe("SmartTimer: касание", () => {
     now += 8_000;
     fireEvent.pointerDown(timer());
     expect(state()).toBe("STOPPED");
-    expect(onSolve).toHaveBeenCalledWith(8000);
+    expect(onSolve).toHaveBeenCalledWith(8000, 1);
 
     fireEvent.pointerUp(timer());
     expect(state()).toBe("IDLE");
@@ -150,6 +150,53 @@ describe("SmartTimer: сохранение", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("сообщает идентификатор записанной сборки вместе с номером её замера (#122)", async () => {
+    // Ответ на первый замер приходит позже, чем на второй: связь держит номер
+    // замера, а не порядок ответов.
+    let answerFirst: (value: { success: true; id: string }) => void = () => {};
+    saveSolveMock
+      .mockImplementationOnce(() => new Promise((resolve) => (answerFirst = resolve)))
+      .mockResolvedValueOnce({ success: true, id: "второй" });
+    const user = userEvent.setup();
+    const onSolve = jest.fn();
+    const onSaved = jest.fn();
+    render(<SmartTimer onSolve={onSolve} onSaved={onSaved} />);
+
+    await solveWithSpace(user, 5_000);
+    await solveWithSpace(user, 6_000);
+    await flush();
+    answerFirst({ success: true, id: "первый" });
+    await flush();
+
+    expect(onSolve.mock.calls).toEqual([
+      [5000, 1],
+      [6000, 2],
+    ]);
+    expect(onSaved.mock.calls).toEqual([
+      [2, "второй"],
+      [1, "первый"],
+    ]);
+  });
+
+  it("отказ и обрыв сети сообщают о неудаче, а не идентификатор", async () => {
+    jest.spyOn(console, "error").mockImplementation(() => {});
+    saveSolveMock
+      .mockResolvedValueOnce({ success: false, error: "Не удалось сохранить результат" })
+      .mockRejectedValueOnce(new Error("offline"));
+    const user = userEvent.setup();
+    const onSaved = jest.fn();
+    const onSaveFailed = jest.fn();
+    render(<SmartTimer onSaved={onSaved} onSaveFailed={onSaveFailed} />);
+
+    await solveWithSpace(user, 5_000);
+    await flush();
+    await solveWithSpace(user, 6_000);
+    await flush();
+
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(onSaveFailed.mock.calls).toEqual([[1], [2]]);
+  });
+
   it("у анонима ничего не пишет, но живые средние получают время", async () => {
     const user = userEvent.setup();
     const onSolve = jest.fn();
@@ -162,7 +209,7 @@ describe("SmartTimer: сохранение", () => {
     await solveWithSpace(user, 4_000);
     await flush();
 
-    expect(onSolve).toHaveBeenCalledWith(4000);
+    expect(onSolve).toHaveBeenCalledWith(4000, 1);
     expect(saveSolveMock).not.toHaveBeenCalled();
   });
 

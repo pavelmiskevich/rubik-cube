@@ -103,6 +103,16 @@ function solveOnce(holdMs: number) {
   timer().find('[role="alert"]').should("not.exist");
 }
 
+/**
+ * Правка последней сборки на таймере (#122). Серверное действие уходит тем же
+ * POST /timer, что и saveSolve, поэтому ответа ждём по той же метке — иначе
+ * следующий solveOnce принял бы этот ответ за свой.
+ */
+function editLast(name: "+2" | "DNF" | "Удалить") {
+  cy.contains('[data-testid="last-solve"] button', name).should("be.enabled").click();
+  cy.wait("@saveSolve").its("response.statusCode").should("eq", 200);
+}
+
 function signIn(email: string) {
   cy.visit("/login");
   cy.get('input[name="email"]').type(email);
@@ -173,6 +183,27 @@ describe("Путь человека с базой", () => {
     cy.contains("Результаты сохраняются только для вошедших").should("not.exist");
     for (const holdMs of [300, 700, 500, 900, 400]) solveOnce(holdMs);
     cy.get('[data-testid="solve-list"] li').should("have.length", 5);
+
+    cy.log("**Шестая сборка: +2 → DNF → снять → удалить**");
+    solveOnce(350);
+    const newest = () => cy.get('[data-testid="solve-list"] li').first();
+    const stored = () => snapshot(email).then(({ solves }) => solves[solves.length - 1]);
+
+    editLast("+2");
+    newest().should("contain.text", "+2");
+    stored().should("include", { isPlusTwo: true, isDNF: false });
+
+    editLast("DNF");
+    newest().should("contain.text", "DNF");
+    stored().should("include", { isPlusTwo: false, isDNF: true });
+
+    editLast("DNF");
+    newest().should("not.contain.text", "DNF");
+    stored().should("include", { isPlusTwo: false, isDNF: false });
+
+    editLast("Удалить");
+    cy.get('[data-testid="solve-list"] li').should("have.length", 5);
+    cy.get('[data-testid="last-solve"] [role="alert"]').should("not.exist");
 
     cy.log("**/stats: сборки из базы и Ao5**");
     cy.visit("/stats");

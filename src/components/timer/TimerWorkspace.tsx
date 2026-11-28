@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useReducer, useState } from "react";
+import LastSolveActions from "./LastSolveActions";
 import ScrambleDisplay from "./ScrambleDisplay";
 import SmartTimer from "./SmartTimer";
 import {
@@ -46,19 +47,34 @@ export default function TimerWorkspace({
     dispatch({ type: "timer-state", state: timerState });
   }, []);
 
-  const handleSolve = useCallback((timeMs: number) => {
-    dispatch({ type: "solve", timeMs, createdAt: new Date() });
+  const handleSolve = useCallback((timeMs: number, attempt: number) => {
+    dispatch({ type: "solve", timeMs, createdAt: new Date(), attempt });
+  }, []);
+
+  const handleSaved = useCallback((attempt: number, id: string) => {
+    dispatch({ type: "saved", attempt, id });
+  }, []);
+
+  const handleSaveFailed = useCallback((attempt: number) => {
+    dispatch({ type: "save-failed", attempt });
   }, []);
 
   // Во время замера на экране не остаётся ничего, кроме цифр.
   useEffect(() => {
     document.documentElement.dataset.focus = state.focused ? "on" : "off";
+    // Погасшая кнопка не должна держать фокус: Enter остановил бы замер и
+    // заодно нажал бы невидимое «Удалить».
+    const active = document.activeElement;
+    if (state.focused && active instanceof HTMLElement && active.closest("[data-chrome]")) {
+      active.blur();
+    }
     return () => {
       delete document.documentElement.dataset.focus;
     };
   }, [state.focused]);
 
   const solves = state.solves;
+  const last = solves.at(-1);
 
   return (
     <div className="space-y-8">
@@ -70,9 +86,16 @@ export default function TimerWorkspace({
         lessonSlug={lessonSlug}
         onStateChange={handleStateChange}
         onSolve={handleSolve}
+        onSaved={handleSaved}
+        onSaveFailed={handleSaveFailed}
       />
 
       <div data-chrome className="space-y-6">
+        {last && (
+          // key: другая сборка — другая панель, без чужой ошибки и ожидания.
+          <LastSolveActions key={last.key} solve={last} canSave={canSave} dispatch={dispatch} />
+        )}
+
         <div className="grid grid-cols-2 gap-4">
           <Stat label="Ao5" value={formatSolveTime(calculateAo5(solves))} testId="ao5" />
           <Stat label="Ao12" value={formatSolveTime(calculateAo12(solves))} testId="ao12" />

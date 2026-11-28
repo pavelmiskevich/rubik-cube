@@ -13,16 +13,22 @@
   если сохранение уедет в эффект, в промис или за перерисовку.
 */
 
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import TimerWorkspace from "./TimerWorkspace";
-import { saveSolve } from "@/actions/timer";
+import { deleteSolve, saveSolve, setSolvePenalty } from "@/actions/timer";
 import { generateScramble } from "@/lib/scrambler";
 
-jest.mock("@/actions/timer", () => ({ saveSolve: jest.fn() }));
+jest.mock("@/actions/timer", () => ({
+  saveSolve: jest.fn(),
+  setSolvePenalty: jest.fn(),
+  deleteSolve: jest.fn(),
+}));
 jest.mock("@/lib/scrambler", () => ({ generateScramble: jest.fn() }));
 
 const saveSolveMock = jest.mocked(saveSolve);
+const setSolvePenaltyMock = jest.mocked(setSolvePenalty);
+const deleteSolveMock = jest.mocked(deleteSolve);
 const generateScrambleMock = jest.mocked(generateScramble);
 
 let now = 0;
@@ -36,7 +42,11 @@ beforeEach(() => {
   generateScrambleMock.mockImplementation(() => `скрамбл-${++issued}`);
 
   saveSolveMock.mockReset();
-  saveSolveMock.mockResolvedValue({ success: true });
+  saveSolveMock.mockResolvedValue({ success: true, id: "solve-1" });
+  setSolvePenaltyMock.mockReset();
+  setSolvePenaltyMock.mockResolvedValue({ success: true });
+  deleteSolveMock.mockReset();
+  deleteSolveMock.mockResolvedValue({ success: true });
 });
 
 afterEach(() => {
@@ -132,5 +142,128 @@ describe("TimerWorkspace: средние и фокус", () => {
     now += 1000;
     await user.keyboard("[Space>]");
     expect(document.documentElement.dataset.focus).toBe("off");
+  });
+});
+
+describe("TimerWorkspace: правка последней сборки (#122)", () => {
+  const panel = () => within(screen.getByTestId("last-solve"));
+  const button = (name: string) => panel().getByRole<HTMLButtonElement>("button", { name });
+  const rows = () => Array.from(screen.getByTestId("solve-list").children);
+  const history = [10_000, 11_000, 12_000, 13_000].map((timeMs, index) => ({
+    id: `old-${index}`,
+    timeMs,
+    createdAt: new Date(Date.now() - (4 - index) * 60_000),
+  }));
+
+  it("без сборок панели нет", () => {
+    render(<TimerWorkspace canSave />);
+    expect(screen.queryByTestId("last-solve")).toBeNull();
+  });
+
+  it("+2 и DNF ставятся, заменяют друг друга, снимаются, и средние их учитывают", async () => {
+    const user = userEvent.setup();
+    render(<TimerWorkspace canSave initialSolves={history} />);
+    await solve(user, 11_500);
+    // 10 и 13 отброшены: (11 + 12 + 11,5) / 3.
+    expect(screen.getByTestId("ao5").textContent).toBe("11.50");
+
+    await user.click(button("+2"));
+    expect(setSolvePenaltyMock).toHaveBeenLastCalledWith("solve-1", "plusTwo");
+    expect(button("+2").getAttribute("aria-pressed")).toBe("true");
+    expect(rows()[0].textContent).toContain("13.50");
+    expect(screen.getByTestId("ao5").textContent).toBe("12.00");
+
+    await user.click(button("DNF"));
+    expect(setSolvePenaltyMock).toHaveBeenLastCalledWith("solve-1", "dnf");
+    expect(button("+2").getAttribute("aria-pressed")).toBe("false");
+    expect(rows()[0].textContent).toContain("DNF");
+
+    await user.click(button("DNF"));
+    expect(setSolvePenaltyMock).toHaveBeenLastCalledWith("solve-1", "none");
+    expect(screen.getByTestId("ao5").textContent).toBe("11.50");
+  });
+
+  it("удаление убирает сборку, средние пересчитываются", async () => {
+    const user = userEvent.setup();
+    render(<TimerWorkspace canSave initialSolves={history} />);
+    await solve(user, 11_500);
+
+    await user.click(button("Удалить"));
+
+    expect(deleteSolveMock).toHaveBeenCalledWith("solve-1");
+    expect(rows()).toHaveLength(4);
+    expect(screen.getByTestId("ao5").textContent).toBe("-");
+  });
+
+  it("до ответа сервера кнопки недоступны", async () => {
+    let answer: (value: { success: true; id: string }) => void = () => {};
+    saveSolveMock.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    const user = userEvent.setup();
+    render(<TimerWorkspace canSave />);
+    await solve(user, 5_000);
+    expect(button("Удалить").disabled).toBe(true);
+
+    await act(async () => answer({ success: true, id: "поздний" }));
+    expect(button("Удалить").disabled).toBe(false);
+    await user.click(button("DNF"));
+    expect(setSolvePenaltyMock).toHaveBeenCalledWith("поздний", "dnf");
+  });
+
+  it("отказ сервера и обрыв сети видны, а сборка на экране не меняется", async () => {
+    jest.spyOn(console, "error").mockImplementation(() => {});
+    setSolvePenaltyMock.mockResolvedValue({ success: false, error: "Сборка не найдена" });
+    deleteSolveMock.mockRejectedValue(new Error("offline"));
+    const user = userEvent.setup();
+    render(<TimerWorkspace canSave />);
+    await solve(user, 5_000);
+
+    await user.click(button("+2"));
+    expect(panel().getByRole("alert").textContent).toBe("Сборка не найдена");
+    expect(rows()[0].textContent).toContain("5.00");
+
+    await user.click(button("Удалить"));
+    expect(panel().getByRole("alert").textContent).toBe("Не удалось изменить сборку");
+    expect(rows()).toHaveLength(1);
+    expect(button("Удалить").disabled).toBe(false);
+  });
+
+  it("аноним и незаписанная сборка правятся только на экране", async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<TimerWorkspace canSave={false} />);
+    await solve(user, 5_000);
+    await user.click(button("+2"));
+    expect(rows()[0].textContent).toContain("7.00");
+    unmount();
+
+    saveSolveMock.mockResolvedValue({ success: false, error: "Не удалось сохранить результат" });
+    render(<TimerWorkspace canSave />);
+    await solve(user, 6_000);
+    await user.click(button("Удалить"));
+    expect(screen.queryByTestId("last-solve")).toBeNull();
+
+    expect(setSolvePenaltyMock).not.toHaveBeenCalled();
+    expect(deleteSolveMock).not.toHaveBeenCalled();
+  });
+
+  it("пробел на кнопке в фокусе — это таймер, а не нажатие", async () => {
+    const user = userEvent.setup();
+    render(<TimerWorkspace canSave />);
+    await solve(user, 5_000);
+
+    // Мышь фокуса кнопке не отдаёт.
+    await user.click(button("+2"));
+    expect(document.activeElement).not.toBe(button("+2"));
+
+    act(() => button("Удалить").focus());
+    await user.keyboard("[Space>]");
+    // fireEvent возвращает false, если отпускание погашено.
+    expect(fireEvent.keyUp(button("Удалить"), { code: "Space", key: " " })).toBe(false);
+    expect(deleteSolveMock).not.toHaveBeenCalled();
+
+    // Замер пошёл, и погасшая кнопка фокус потеряла: Enter её не нажмёт.
+    expect(document.documentElement.dataset.focus).toBe("on");
+    expect(document.activeElement).toBe(document.body);
+    await user.keyboard("[Enter]");
+    expect(deleteSolveMock).not.toHaveBeenCalled();
   });
 });
