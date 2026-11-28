@@ -1,10 +1,17 @@
 "use server";
 
 import { auth } from "@/auth";
+import { PENALTY_FLAGS, isSolvePenalty, type SolvePenalty } from "@/lib/penalty";
 import { prisma } from "@/lib/prisma";
 import { solveLessonSlug } from "@/lib/practiceLesson";
 import { rateLimit } from "@/lib/rate-limit";
-import { SOLVE_BURST, SOLVE_HOURLY, maxSolvesPerUser, tooFrequent } from "@/lib/saveLimits";
+import {
+  SOLVE_BURST,
+  SOLVE_EDIT,
+  SOLVE_HOURLY,
+  maxSolvesPerUser,
+  tooFrequent,
+} from "@/lib/saveLimits";
 
 const DEFAULT_SESSION_NAME = "Main 3x3";
 
@@ -12,7 +19,13 @@ const DEFAULT_SESSION_NAME = "Main 3x3";
 const MAX_SOLVE_MS = 60 * 60 * 1000;
 const MAX_SCRAMBLE_LENGTH = 256;
 
-export type SaveSolveResult = { success: true } | { success: false; error: string };
+/** id — чтобы только что записанную сборку можно было поправить или удалить. */
+export type SaveSolveResult = { success: true; id: string } | { success: false; error: string };
+
+export type SolveEditResult = { success: true } | { success: false; error: string };
+
+/** Идентификаторы — uuid v7, 36 знаков; запас на случай смены формата. */
+const MAX_SOLVE_ID_LENGTH = 64;
 
 /**
  * Сохраняет сборку вошедшего человека.
@@ -48,6 +61,7 @@ export async function saveSolve(
     if (!verdict.allowed) return { success: false, error: tooFrequent(verdict.retryAfterMs) };
   }
 
+  let id: string;
   try {
     // The default session is keyed by the user id so it can be upserted.
     // Looking it up and creating it when missing would let two solves that
@@ -59,21 +73,86 @@ export async function saveSolve(
       create: { id: userId, userId, name: DEFAULT_SESSION_NAME },
     });
 
-    await prisma.solve.create({
+    ({ id } = await prisma.solve.create({
       data: {
         timeMs: Math.round(timeMs),
         scramble: scramble.slice(0, MAX_SCRAMBLE_LENGTH),
         trainingSessionId: userId,
         lessonSlug: solveLessonSlug(lessonSlug),
       },
-    });
+      select: { id: true },
+    }));
   } catch (error) {
     console.error("saveSolve failed", error);
     return { success: false, error: "Не удалось сохранить результат" };
   }
 
   await trimOldSolves(userId);
-  return { success: true };
+  return { success: true, id };
+}
+
+/**
+ * Общая часть правки сборки: вход, разумный идентификатор, лимит частоты.
+ * Возвращает пользователя или готовый отказ.
+ */
+async function editableBy(
+  solveId: unknown
+): Promise<{ userId: string } | { success: false; error: string }> {
+  const session = await auth();
+  const userId = session?.user?.id;
+  if (!userId) return { success: false, error: "Войдите, чтобы менять результаты" };
+
+  if (typeof solveId !== "string" || solveId.length === 0 || solveId.length > MAX_SOLVE_ID_LENGTH) {
+    return { success: false, error: "Сборка не найдена" };
+  }
+
+  const verdict = rateLimit(`solve:edit:${userId}`, SOLVE_EDIT);
+  if (!verdict.allowed) return { success: false, error: tooFrequent(verdict.retryAfterMs) };
+  return { userId };
+}
+
+/**
+ * Ставит или снимает штраф своей сборки (#122). Владелец проверяется в самом
+ * запросе — `where` по пользователю из сессии: чужую сборку запрос просто не
+ * найдёт, и отдельного чтения с гонкой между ним и записью нет. Оба флага
+ * пишутся всегда, поэтому +2 и DNF вместе не встанут.
+ */
+export async function setSolvePenalty(
+  solveId: string,
+  penalty: SolvePenalty
+): Promise<SolveEditResult> {
+  const access = await editableBy(solveId);
+  if (!("userId" in access)) return access;
+  if (!isSolvePenalty(penalty)) {
+    return { success: false, error: "Неизвестный штраф" };
+  }
+
+  try {
+    const { count } = await prisma.solve.updateMany({
+      where: { id: solveId, trainingSession: { userId: access.userId } },
+      data: PENALTY_FLAGS[penalty],
+    });
+    return count === 0 ? { success: false, error: "Сборка не найдена" } : { success: true };
+  } catch (error) {
+    console.error("setSolvePenalty failed", error);
+    return { success: false, error: "Не удалось изменить сборку" };
+  }
+}
+
+/** Удаляет свою сборку (#122) — случайный замер, двойное касание. */
+export async function deleteSolve(solveId: string): Promise<SolveEditResult> {
+  const access = await editableBy(solveId);
+  if (!("userId" in access)) return access;
+
+  try {
+    const { count } = await prisma.solve.deleteMany({
+      where: { id: solveId, trainingSession: { userId: access.userId } },
+    });
+    return count === 0 ? { success: false, error: "Сборка не найдена" } : { success: true };
+  } catch (error) {
+    console.error("deleteSolve failed", error);
+    return { success: false, error: "Не удалось удалить сборку" };
+  }
 }
 
 /**
