@@ -2,9 +2,10 @@
 
 import { useState } from "react";
 import { deleteSolve, setSolvePenalty, type SolveEditResult } from "@/actions/timer";
-import Button from "@/components/ui/Button";
+import SolveEditButtons from "@/components/solves/SolveEditButtons";
 import { formatSolveTime } from "@/lib/format";
-import { penaltyOf, type SolvePenalty } from "@/lib/penalty";
+import { penaltyOf } from "@/lib/penalty";
+import type { SolveEdit } from "@/lib/solveEdit";
 import { effectiveTime } from "@/lib/statistics";
 import type { WorkspaceEvent, WorkspaceSolve } from "./workspaceState";
 
@@ -57,13 +58,12 @@ export default function LastSolveActions({ solve, canSave, dispatch }: LastSolve
     dispatch(event);
   }
 
-  /** Повторное нажатие снимает штраф. */
-  const toggle = (next: Exclude<SolvePenalty, "none">) => {
-    const target = penalty === next ? "none" : next;
-    return run((id) => setSolvePenalty(id, target), { type: "penalty", key: solve.key, penalty: target });
-  };
-
-  const disabled = pending || waiting;
+  function editSolve(edit: SolveEdit) {
+    if (edit === "delete") {
+      return run(deleteSolve, { type: "remove", key: solve.key });
+    }
+    return run((id) => setSolvePenalty(id, edit), { type: "penalty", key: solve.key, penalty: edit });
+  }
 
   return (
     <div
@@ -81,33 +81,7 @@ export default function LastSolveActions({ solve, canSave, dispatch }: LastSolve
             {formatSolveTime(effectiveTime(solve))}
           </span>
         </p>
-        <div className="flex gap-2">
-          <Button
-            variant="secondary"
-            aria-pressed={penalty === "plusTwo"}
-            disabled={disabled}
-            onClick={() => toggle("plusTwo")}
-            className={penalty === "plusTwo" ? "ring-2 ring-accent" : ""}
-          >
-            +2
-          </Button>
-          <Button
-            variant="secondary"
-            aria-pressed={penalty === "dnf"}
-            disabled={disabled}
-            onClick={() => toggle("dnf")}
-            className={penalty === "dnf" ? "ring-2 ring-accent" : ""}
-          >
-            DNF
-          </Button>
-          <Button
-            variant="ghost"
-            disabled={disabled}
-            onClick={() => run(deleteSolve, { type: "remove", key: solve.key })}
-          >
-            Удалить
-          </Button>
-        </div>
+        <SolveEditButtons penalty={penalty} disabled={pending || waiting} onEdit={editSolve} />
       </div>
       {waiting && <p className="mt-2 text-xs text-muted">Сохраняется…</p>}
       {error && (

@@ -295,5 +295,30 @@ describe("Путь человека с базой", () => {
         completed: false,
       });
     });
+
+    cy.log("**Правки на /stats: штрафы меняют Ao5, удаление обновляет фильтр**");
+    const statsRows = () => cy.get('[data-testid="solve-list"] li');
+    const editStatsRow = (index: number, label: RegExp) =>
+      statsRows().eq(index).contains("button", label).should("be.enabled").click();
+
+    editStatsRow(0, /^\+2$/);
+    statsRows().first().contains("button", /^\+2$/).should("have.attr", "aria-pressed", "true");
+    stored().should("include", { isPlusTwo: true, isDNF: false });
+
+    editStatsRow(0, /^DNF$/);
+    statsRows().first().contains("button", /^DNF$/).should("have.attr", "aria-pressed", "true");
+    stored().should("include", { isPlusTwo: false, isDNF: true });
+
+    editStatsRow(1, /^DNF$/);
+    cy.get('[data-testid="ao5"]').should("have.text", "DNF");
+    editStatsRow(1, /^DNF$/);
+    cy.get('[data-testid="ao5"]').should("not.have.text", "DNF");
+
+    cy.contains('[data-testid="lesson-filter"] a', "Первые два слоя парами").click();
+    statsRows().should("have.length", 1);
+    editStatsRow(0, /^Удалить$/);
+    statsRows().should("have.length", 5);
+    cy.get('[data-testid="total"]').should("have.text", "5");
+    cy.get('[data-testid="lesson-filter"]').should("not.exist");
   });
 });
