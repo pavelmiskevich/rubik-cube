@@ -20,7 +20,13 @@ export interface UserSnapshot {
   users: number;
   trainingSessions: number;
   /** createdAtMs — миллисекунды эпохи: им подписана сборка в списках. */
-  solves: { timeMs: number; lessonSlug: string | null; createdAtMs: number }[];
+  solves: {
+    timeMs: number;
+    lessonSlug: string | null;
+    isPlusTwo: boolean;
+    isDNF: boolean;
+    createdAtMs: number;
+  }[];
   progress: { lessonSlug: string; stepIndex: number; completed: boolean }[];
 }
 
@@ -45,9 +51,11 @@ async function userSnapshot(email: string): Promise<UserSnapshot> {
     const solves = await client.query<{
       timeMs: number;
       lessonSlug: string | null;
+      isPlusTwo: boolean;
+      isDNF: boolean;
       createdAtMs: string;
     }>(
-      `SELECT s."timeMs", s."lessonSlug",
+      `SELECT s."timeMs", s."lessonSlug", s."isPlusTwo", s."isDNF",
               (extract(epoch from s."createdAt") * 1000)::bigint AS "createdAtMs"
          FROM "Solve" s
          JOIN "TrainingSession" t ON t.id = s."trainingSessionId"
