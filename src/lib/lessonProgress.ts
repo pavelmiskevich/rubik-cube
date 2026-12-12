@@ -141,6 +141,10 @@ export function readLocalProgress(
  * Записывает прогресс одного урока, не трогая остальные. Чужие ключи в
  * сохранённом объекте переносятся как есть: их мог записать урок, которого в
  * этой сборке уже или ещё нет.
+ *
+ * Завершение при записи только ставится, как `updateOf` на сервере: у урока
+ * может быть открыта вторая вкладка, которая помнит его без отметки, — её шаг
+ * перезаписывает шаг, но не снимает однажды сохранённое завершение (#197).
  */
 export function writeLocalProgress(
   storage: ProgressStorage | null,
@@ -150,7 +154,15 @@ export function writeLocalProgress(
   if (!storage) return;
   try {
     const current = parseStoredProgress(storage.getItem(LOCAL_PROGRESS_KEY));
-    storage.setItem(LOCAL_PROGRESS_KEY, JSON.stringify({ ...current, [slug]: entry }));
+    const stored = current[slug];
+    const everCompleted =
+      typeof stored === "object" &&
+      stored !== null &&
+      (stored as Record<string, unknown>).completed === true;
+    storage.setItem(
+      LOCAL_PROGRESS_KEY,
+      JSON.stringify({ ...current, [slug]: { ...entry, completed: entry.completed || everCompleted } })
+    );
   } catch (error) {
     console.warn("writeLocalProgress failed", error);
   }
