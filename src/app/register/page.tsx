@@ -14,6 +14,15 @@ import {
   PASSWORD_MIN_LENGTH,
 } from "@/lib/credentialLimits";
 
+/*
+  Действие регистрации может не ответить: соединение сброшено, сайт
+  кратковременно недоступен. Без catch исключение из действия уходит в React,
+  кнопка навсегда остаётся «Загрузка...», а без границы ошибок роняется и вся
+  страница (#137). В отличие от входа, registerUser сам не бросает и не
+  перенаправляет, поэтому здесь перенаправление перехватывать не нужно.
+*/
+const NETWORK_ERROR = "Не получилось связаться с сайтом, попробуйте ещё раз";
+
 export default function RegisterPage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -22,12 +31,17 @@ export default function RegisterPage() {
   async function handleSubmit(formData: FormData) {
     setLoading(true);
     setError(null);
-    const res = await registerUser(formData);
-    if (res?.error) {
-      setError(res.error);
+    try {
+      const res = await registerUser(formData);
+      if (res?.error) {
+        setError(res.error);
+      } else {
+        router.push("/login?registered=true");
+      }
+    } catch {
+      setError(NETWORK_ERROR);
+    } finally {
       setLoading(false);
-    } else {
-      router.push("/login?registered=true");
     }
   }
 
