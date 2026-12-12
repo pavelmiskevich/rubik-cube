@@ -183,7 +183,12 @@ export default function SmartTimer({
 
   const handlePointerDown = (event: React.PointerEvent) => {
     event.preventDefault();
-    if (stateRef.current === "IDLE") {
+    // STOPPED на нажатии случается только после остановочного клика, чьё
+    // отпускание ушло за пределы таймера: до него оно не дошло и таймер не
+    // вернулся в покой. Взводим как из IDLE — иначе первый старт, следующий за
+    // таким отпусканием, лишь гасит результат, а человек уже крутит куб.
+    // Отпускание внутри таймера по-прежнему возвращает STOPPED в IDLE.
+    if (stateRef.current === "IDLE" || stateRef.current === "STOPPED") {
       arm();
     } else if (stateRef.current === "RUNNING") {
       stopTimer();
