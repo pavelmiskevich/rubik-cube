@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { saveLessonProgress } from "@/actions/progress";
 import {
   COURSE_SHAPES,
@@ -72,8 +72,15 @@ interface Options {
  * запоминает каждый новый шаг и завершение.
  *
  * Что именно писать, решает `nextProgress` — он закрыт тестами. Здесь только
- * куда писать и когда. Ошибки записи не всплывают: курс работает и без
- * сохранения, просто не помнит.
+ * куда писать и когда.
+ *
+ * У вошедшего отказ записи не остаётся в консоли (#181): плеер показывает,
+ * что прогресс до аккаунта не дошёл, и предлагает повторить ту же запись без
+ * повторного прохождения. Отметка «Урок пройден» ставится по подтверждению
+ * сервера — отказав, он не должен оставлять ощущения сохранённого. У гостя
+ * записи лежат под рукой в localStorage, поэтому шаг и завершение у него
+ * ставятся сразу; сбой сохранения курс переживает молча — работает и не
+ * помнит.
  */
 export function useLessonProgress({
   slug,
@@ -82,13 +89,28 @@ export function useLessonProgress({
   stepIndex,
   completed,
   onResume,
-}: Options): { completed: boolean } {
+}: Options): {
+  /** «Урок пройден»: у вошедшего — только когда это подтвердил сервер. */
+  completed: boolean;
+  /** Последняя запись вошедшего не дошла до аккаунта. У гостя всегда `false`. */
+  saveFailed: boolean;
+  /** Отправить отказанную запись ещё раз: сама по себе она не повторится. */
+  retrySave: () => void;
+} {
   const saved = useSavedProgress(slug, signedIn, initial);
   /** Последнее записанное — с ним сравнивается каждое новое состояние. */
   const lastRef = useRef<ProgressEntry | null>(null);
   const [resumed, setResumed] = useState(false);
   const [everCompleted, setEverCompleted] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
   const onResumeRef = useRef(onResume);
+  /**
+   * Номер отправки: запоздалый ответ вытесненной не должен ничего менять —
+   * сообщение говорит только о последнем событии.
+   */
+  const seqRef = useRef(0);
+  /** Что послать повторно при отказе: сама по себе эта запись не уйдёт ещё раз. */
+  const failedEntryRef = useRef<ProgressEntry | null>(null);
 
   useEffect(() => {
     onResumeRef.current = onResume;
@@ -106,24 +128,58 @@ export function useLessonProgress({
     setResumed(true);
   }, [saved, resumed]);
 
+  /**
+   * Отправка записи вошедшего. Успех снимает сообщение об отказе и ставит
+   * отметку о завершении; отказ запоминает запись для повтора и поднимает
+   * сообщение на экране. Запоздалый ответ вытесненной отправки не считается:
+   * сообщение говорит только о последней попытке.
+   */
+  const send = useCallback(
+    (entry: ProgressEntry) => {
+      const seq = ++seqRef.current;
+      saveLessonProgress(slug, entry.stepIndex, entry.completed)
+        .then((result) => {
+          if (seq !== seqRef.current) return;
+          if (result.success) {
+            if (entry.completed) setEverCompleted(true);
+            failedEntryRef.current = null;
+            setSaveFailed(false);
+          } else {
+            console.warn("saveLessonProgress:", result.error);
+            failedEntryRef.current = entry;
+            setSaveFailed(true);
+          }
+        })
+        .catch((error: unknown) => {
+          if (seq !== seqRef.current) return;
+          console.warn("saveLessonProgress failed", error);
+          failedEntryRef.current = entry;
+          setSaveFailed(true);
+        });
+    },
+    [slug]
+  );
+
+  const retrySave = useCallback(() => {
+    if (failedEntryRef.current) send(failedEntryRef.current);
+  }, [send]);
+
   useEffect(() => {
     if (!resumed) return;
     const next = nextProgress(lastRef.current ?? undefined, stepIndex, completed);
     if (!next) return;
 
     lastRef.current = next;
-    setEverCompleted(next.completed);
 
     if (!signedIn) {
+      setEverCompleted(next.completed);
       writeLocalProgress(browserStorage(), slug, next);
       return;
     }
-    saveLessonProgress(slug, next.stepIndex, next.completed)
-      .then((result) => {
-        if (!result.success) console.warn("saveLessonProgress:", result.error);
-      })
-      .catch((error: unknown) => console.warn("saveLessonProgress failed", error));
-  }, [resumed, stepIndex, completed, signedIn, slug]);
+    // У вошедшего отметку и сообщение ждёт ответ сервера (#181): отказ,
+    // показанный заранее, отправил бы человека прочь с несохранённым уроком.
+    send(next);
+  }, [resumed, stepIndex, completed, signedIn, slug, send]);
 
-  return { completed: everCompleted };
+  return { completed: everCompleted, saveFailed, retrySave };
 }
