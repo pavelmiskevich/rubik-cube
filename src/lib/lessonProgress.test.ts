@@ -126,6 +126,18 @@ describe("локальное хранилище", () => {
     });
   });
 
+  it("запись из устаревшей вкладки не снимает сохранённое завершение", () => {
+    // Другая вкладка уже записала завершение; эта помнит урок без отметки и
+    // пишет новый шаг — отметка в хранилище обязана пережить запись (#197).
+    const storage = memoryStorage({
+      [LOCAL_PROGRESS_KEY]: JSON.stringify({ cross: { stepIndex: 3, completed: true } }),
+    });
+    writeLocalProgress(storage, "cross", { stepIndex: 1, completed: false });
+    expect(readLocalProgress(storage, lessons)).toEqual({
+      cross: { stepIndex: 1, completed: true },
+    });
+  });
+
   it("недоступное хранилище не роняет урок", () => {
     const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
     // Приватный режим, запрет сайта на данные, переполненная квота.

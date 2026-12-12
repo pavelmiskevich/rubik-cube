@@ -14,9 +14,11 @@
 import {
   COURSE_SHAPES,
   LOCAL_PROGRESS_KEY,
-  readLocalProgress,
+  parseStoredProgress,
+  sanitizeProgressMap,
   type ProgressEntry,
   type ProgressMap,
+  type ProgressStorage,
 } from "@/lib/lessonProgress";
 
 /**
@@ -62,7 +64,7 @@ export type MergeLessonProgressResult =
   | { success: false; error: string };
 
 /** Та часть контракта localStorage, которая нужна переносу. */
-export type LocalProgressStore = Pick<Storage, "getItem" | "removeItem">;
+export type LocalProgressStore = ProgressStorage & Pick<Storage, "removeItem">;
 
 /**
  * Чем кончился перенос: локального прогресса не было; был, но аккаунт уже
@@ -72,8 +74,8 @@ export type LocalMergeOutcome = "nothing-local" | "unchanged" | "merged" | "fail
 
 /**
  * Переносит прогресс анонима в аккаунт: читает localStorage, отправляет на
- * сервер и после успеха очищает локальную копию — иначе следующий вход
- * воскресил бы уже устаревшее.
+ * сервер и после успеха очищает отправленные записи, которые не изменились.
+ * Записи, сделанные в другой вкладке во время запроса, ждут следующего переноса.
  *
  * Никогда не бросает: вход не должен падать из-за прогресса. Неудача пишется
  * в лог, а локальная копия остаётся до следующей попытки — повторное слияние
@@ -83,7 +85,15 @@ export async function mergeLocalProgress(
   storage: LocalProgressStore | null,
   send: (local: ProgressMap) => Promise<MergeLessonProgressResult>
 ): Promise<LocalMergeOutcome> {
-  const local = readLocalProgress(storage, COURSE_SHAPES);
+  if (!storage) return "nothing-local";
+
+  let snapshot: Record<string, unknown>;
+  try {
+    snapshot = parseStoredProgress(storage.getItem(LOCAL_PROGRESS_KEY));
+  } catch {
+    return "nothing-local";
+  }
+  const local = sanitizeProgressMap(snapshot, COURSE_SHAPES);
   if (Object.keys(local).length === 0) return "nothing-local";
 
   let result: MergeLessonProgressResult;
@@ -99,7 +109,20 @@ export async function mergeLocalProgress(
   }
 
   try {
-    storage?.removeItem(LOCAL_PROGRESS_KEY);
+    const current = parseStoredProgress(storage.getItem(LOCAL_PROGRESS_KEY));
+    const before = Object.keys(current).length;
+    for (const slug of Object.keys(local)) {
+      // Сравниваем исходные записи: проверка курса могла прижать шаг к последнему.
+      if (JSON.stringify(current[slug]) === JSON.stringify(snapshot[slug])) {
+        delete current[slug];
+      }
+    }
+
+    const remaining = Object.keys(current).length;
+    if (remaining !== before) {
+      if (remaining === 0) storage.removeItem(LOCAL_PROGRESS_KEY);
+      else storage.setItem(LOCAL_PROGRESS_KEY, JSON.stringify(current));
+    }
   } catch (error) {
     console.warn("clearing local progress failed", error);
   }

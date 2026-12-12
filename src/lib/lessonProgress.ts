@@ -81,17 +81,24 @@ export function sanitizeEntry(value: unknown, stepCount: number): ProgressEntry 
   return { stepIndex: Math.min(stepIndex, stepCount - 1), completed };
 }
 
-/** Разбор сохранённой строки. Неизвестные уроки и битые записи выпадают молча. */
-export function parseProgressMap(raw: string | null, lessons: readonly LessonShape[]): ProgressMap {
+/** Читает объект целиком, включая записи других версий курса. */
+export function parseStoredProgress(raw: string | null): Record<string, unknown> {
   if (!raw) return {};
 
-  let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
   } catch {
-    return {};
+    // Повреждённое значение считается пустым.
   }
-  return sanitizeProgressMap(parsed, lessons);
+  return {};
+}
+
+/** Разбор сохранённой строки. Неизвестные уроки и битые записи выпадают молча. */
+export function parseProgressMap(raw: string | null, lessons: readonly LessonShape[]): ProgressMap {
+  return sanitizeProgressMap(parseStoredProgress(raw), lessons);
 }
 
 /**
@@ -134,6 +141,10 @@ export function readLocalProgress(
  * Записывает прогресс одного урока, не трогая остальные. Чужие ключи в
  * сохранённом объекте переносятся как есть: их мог записать урок, которого в
  * этой сборке уже или ещё нет.
+ *
+ * Завершение при записи только ставится, как `updateOf` на сервере: у урока
+ * может быть открыта вторая вкладка, которая помнит его без отметки, — её шаг
+ * перезаписывает шаг, но не снимает однажды сохранённое завершение (#197).
  */
 export function writeLocalProgress(
   storage: ProgressStorage | null,
@@ -142,16 +153,16 @@ export function writeLocalProgress(
 ): void {
   if (!storage) return;
   try {
-    let current: Record<string, unknown> = {};
-    try {
-      const parsed: unknown = JSON.parse(storage.getItem(LOCAL_PROGRESS_KEY) ?? "{}");
-      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-        current = parsed as Record<string, unknown>;
-      }
-    } catch {
-      // Битое значение перезаписывается.
-    }
-    storage.setItem(LOCAL_PROGRESS_KEY, JSON.stringify({ ...current, [slug]: entry }));
+    const current = parseStoredProgress(storage.getItem(LOCAL_PROGRESS_KEY));
+    const stored = current[slug];
+    const everCompleted =
+      typeof stored === "object" &&
+      stored !== null &&
+      (stored as Record<string, unknown>).completed === true;
+    storage.setItem(
+      LOCAL_PROGRESS_KEY,
+      JSON.stringify({ ...current, [slug]: { ...entry, completed: entry.completed || everCompleted } })
+    );
   } catch (error) {
     console.warn("writeLocalProgress failed", error);
   }
