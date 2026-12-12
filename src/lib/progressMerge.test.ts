@@ -1,4 +1,9 @@
-import { LOCAL_PROGRESS_KEY, type ProgressEntry, type ProgressMap } from "./lessonProgress";
+import {
+  LOCAL_PROGRESS_KEY,
+  writeLocalProgress,
+  type ProgressEntry,
+  type ProgressMap,
+} from "./lessonProgress";
 import {
   mergeEntry,
   mergeLocalProgress,
@@ -103,6 +108,9 @@ function memoryStorage(initial: Record<string, string> = {}): LocalProgressStore
   return {
     data,
     getItem: (key) => (key in data ? data[key] : null),
+    setItem: (key, value) => {
+      data[key] = value;
+    },
     removeItem: (key) => {
       delete data[key];
     },
@@ -147,6 +155,45 @@ describe("mergeLocalProgress — перенос прогресса аноним�
     expect(storage.data).toEqual({});
   });
 
+  it.each([
+    { scenario: "новый урок", lateSlug: LESSONS[1].slug, lateProgress: e(1, false) },
+    { scenario: "новый шаг того же урока", lateSlug: slug, lateProgress: e(2, false) },
+    { scenario: "завершение того же шага", lateSlug: slug, lateProgress: e(1, true) },
+  ])("не теряет запись во время переноса ($scenario)", async ({ lateSlug, lateProgress }) => {
+    const storage = memoryStorage(saved());
+    let confirm!: (result: MergeLessonProgressResult) => void;
+    const response = new Promise<MergeLessonProgressResult>((resolve) => {
+      confirm = resolve;
+    });
+    const send = jest.fn(() => response);
+    const merging = mergeLocalProgress(storage, send);
+    expect(send).toHaveBeenCalledWith({ [slug]: e(1, false) });
+
+    writeLocalProgress(storage, lateSlug, lateProgress);
+    confirm({ success: true, written: 1 });
+
+    await expect(merging).resolves.toBe("merged");
+    const remaining = { [lateSlug]: lateProgress };
+    expect(storage.data[LOCAL_PROGRESS_KEY]).toBe(JSON.stringify(remaining));
+
+    const retry = ok(1);
+    await expect(mergeLocalProgress(storage, retry)).resolves.toBe("merged");
+    expect(retry).toHaveBeenCalledWith(remaining);
+    expect(storage.data).toEqual({});
+  });
+
+  it("оставляет записи уроков, которых нет в этой версии курса", async () => {
+    const unknown = { "retired-test-lesson": e(1, true) };
+    const storage = memoryStorage({
+      [LOCAL_PROGRESS_KEY]: JSON.stringify({ [slug]: e(1, false), ...unknown }),
+    });
+    const send = ok(0);
+
+    await expect(mergeLocalProgress(storage, send)).resolves.toBe("unchanged");
+    expect(send).toHaveBeenCalledWith({ [slug]: e(1, false) });
+    expect(storage.data[LOCAL_PROGRESS_KEY]).toBe(JSON.stringify(unknown));
+  });
+
   it("повторный вход не восстанавливает уже слитый прогресс", async () => {
     const storage = memoryStorage(saved());
     const send = ok(1);
@@ -182,6 +229,9 @@ describe("mergeLocalProgress — перенос прогресса аноним�
       getItem: () => {
         throw new Error("SecurityError");
       },
+      setItem: () => {
+        throw new Error("SecurityError");
+      },
       removeItem: () => {
         throw new Error("SecurityError");
       },
@@ -195,6 +245,7 @@ describe("mergeLocalProgress — перенос прогресса аноним�
   it("не удалось очистить копию после слияния — вход всё равно проходит", async () => {
     const storage: LocalProgressStore = {
       getItem: () => saved()[LOCAL_PROGRESS_KEY],
+      setItem: jest.fn(),
       removeItem: () => {
         throw new Error("SecurityError");
       },
