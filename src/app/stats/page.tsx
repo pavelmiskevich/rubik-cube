@@ -56,6 +56,25 @@ export default async function StatsPage({
     getSolveSummaryForUser(userId, filter),
   ]);
 
+  // null — база не ответила на запрос списка, и это не пустая история (#185):
+  // параллельная сводка в это время может назвать положительное число сборок,
+  // и «Пока ни одной сборки» противоречило бы ей прямо на экране.
+  if (solves === null) {
+    return (
+      <EmptyState
+        title="История временно недоступна"
+        description="Не получилось загрузить список сборок — обычно достаточно перезагрузить страницу."
+        action={
+          // Обычная <a>, а не Link: повтор должен заново спросить сервер,
+          // работая и без клиентского JavaScript. Выбор урока повтор хранит.
+          <a href={selected ? `/stats?lesson=${encodeURIComponent(selected.slug)}` : "/stats"}>
+            <Button>Повторить загрузку</Button>
+          </a>
+        }
+      />
+    );
+  }
+
   if (solves.length === 0) {
     return (
       <EmptyState
