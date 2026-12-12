@@ -88,11 +88,22 @@ describe("getSolvesForUser", () => {
     });
   });
 
-  it("недоступная база даёт пустую историю, а не пятисотку", async () => {
+  it("недоступная база — списка нет, пустая история не притворяется (#185)", async () => {
     findMany.mockRejectedValue(new Error("connection refused"));
 
-    await expect(getSolvesForUser("user-1", { lessonSlug: "pairs" })).resolves.toEqual([]);
+    await expect(getSolvesForUser("user-1", { lessonSlug: "pairs" })).resolves.toBeNull();
     expect(console.error).toHaveBeenCalled();
+  });
+
+  it("список не прочитался, сводка считает — сводка при своём числе (#185)", async () => {
+    findMany.mockRejectedValue(new Error("connection refused"));
+    count.mockResolvedValue(5);
+    aggregate.mockImplementation(({ where }) =>
+      Promise.resolve({ _min: { timeMs: where.isPlusTwo ? null : 9000 } })
+    );
+
+    await expect(getSolvesForUser("user-1")).resolves.toBeNull();
+    await expect(getSolveSummaryForUser("user-1")).resolves.toEqual({ total: 5, best: 9000 });
   });
 });
 
