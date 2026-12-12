@@ -127,6 +127,101 @@ describe("SmartTimer: касание", () => {
     expect(state()).toBe("IDLE");
     expect(saveSolveMock).not.toHaveBeenCalled();
   });
+
+  it("первый старт после отпускания за таймером идёт в RUNNING, а не в IDLE (#196)", () => {
+    const onStateChange = jest.fn();
+    render(<SmartTimer onStateChange={onStateChange} />);
+
+    fireEvent.pointerDown(timer());
+    fireEvent.pointerUp(timer());
+    expect(state()).toBe("RUNNING");
+
+    now += 12_000;
+    fireEvent.pointerDown(timer());
+    expect(state()).toBe("STOPPED");
+
+    // Зажатой кнопкой увели курсор за пределы таймера и отпустили там:
+    // отпускание до таймера не доходит, и он остаётся остановленным.
+    fireEvent.pointerLeave(timer());
+    fireEvent.pointerUp(document.body);
+    expect(state()).toBe("STOPPED");
+
+    // Возвращаемся и жмём обычным полным нажатием — человек уже начал
+    // собирать куб, и отсчёт должен пойти, а не просто погасить результат.
+    fireEvent.pointerDown(timer());
+    fireEvent.pointerUp(timer());
+    expect(state()).toBe("RUNNING");
+
+    expect(onStateChange.mock.calls.map(([next]) => next)).toEqual([
+      "READY",
+      "RUNNING",
+      "STOPPED",
+      "READY",
+      "RUNNING",
+    ]);
+  });
+
+  it("результат, остановленный с отпусканием за таймером, сохраняется ровно один раз (#196)", async () => {
+    const onSolve = jest.fn();
+    const onSaved = jest.fn();
+    render(<SmartTimer onSolve={onSolve} onSaved={onSaved} />);
+
+    fireEvent.pointerDown(timer());
+    fireEvent.pointerUp(timer());
+    now += 12_000;
+    fireEvent.pointerDown(timer());
+    fireEvent.pointerLeave(timer());
+    fireEvent.pointerUp(document.body);
+    await flush();
+
+    expect(onSolve.mock.calls).toEqual([[12000, 1]]);
+    expect(saveSolveMock).toHaveBeenCalledTimes(1);
+    expect(saveSolveMock).toHaveBeenCalledWith(12000, "", undefined);
+
+    // Первый старт после отпущенного снаружи ничего не пересохраняет.
+    fireEvent.pointerDown(timer());
+    fireEvent.pointerUp(timer());
+    expect(state()).toBe("RUNNING");
+    expect(saveSolveMock).toHaveBeenCalledTimes(1);
+    expect(onSolve).toHaveBeenCalledTimes(1);
+
+    // Следующая сборка уходит в базу следующим замером.
+    now += 6_000;
+    fireEvent.pointerDown(timer());
+    await flush();
+    expect(onSolve.mock.calls).toEqual([
+      [12000, 1],
+      [6000, 2],
+    ]);
+    expect(saveSolveMock).toHaveBeenCalledTimes(2);
+    expect(onSaved.mock.calls).toEqual([
+      [1, "solve-1"],
+      [2, "solve-1"],
+    ]);
+  });
+
+  it("уход курсора при подготовке к старту отменяет старт и после отпускания снаружи (#196)", () => {
+    render(<SmartTimer />);
+
+    fireEvent.pointerDown(timer());
+    fireEvent.pointerUp(timer());
+    now += 5_000;
+    fireEvent.pointerDown(timer());
+    fireEvent.pointerLeave(timer());
+    fireEvent.pointerUp(document.body);
+    expect(state()).toBe("STOPPED");
+
+    // Нажимаем снова, передумали и увели курсор до отпускания: старт
+    // отменяется, новой сборки не появляется.
+    saveSolveMock.mockClear();
+    fireEvent.pointerDown(timer());
+    expect(state()).toBe("READY");
+    fireEvent.pointerLeave(timer());
+    expect(state()).toBe("IDLE");
+    fireEvent.pointerUp(document.body);
+    expect(state()).toBe("IDLE");
+    expect(saveSolveMock).not.toHaveBeenCalled();
+  });
 });
 
 /** Полный цикл пробелом: взвести, отпустить, через `ms` остановить. */
