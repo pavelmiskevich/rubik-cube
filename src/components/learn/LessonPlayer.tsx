@@ -233,6 +233,23 @@ export default function LessonPlayer({
             <Badge tone="warning">Урок пройден</Badge>
           </p>
         )}
+        {/*
+          Запись вошедшего не дошла до аккаунта (#181): говорим об этом прямо и
+          даём повторить без повторного прохождения. Занятию не мешает.
+        */}
+        {progress.saveFailed && (
+          <div
+            className="flex flex-wrap items-center gap-3"
+            data-testid="lesson-save-failed"
+          >
+            <p className="text-sm text-danger" role="alert">
+              Прогресс аккаунта не сохранён.
+            </p>
+            <Button variant="secondary" onClick={progress.retrySave}>
+              Сохранить ещё раз
+            </Button>
+          </div>
+        )}
         <p className="max-w-2xl text-muted">{lesson.summary}</p>
       </div>
 
