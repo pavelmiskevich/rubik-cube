@@ -1,3 +1,4 @@
+import { editStatsSolve } from "@/actions/stats";
 import SolveList from "@/components/solves/SolveList";
 import Stat from "@/components/ui/Stat";
 import Sparkline from "./Sparkline";
@@ -62,7 +63,7 @@ export default function StatisticsDashboard({ solves, summary = null }: Statisti
             Нет данных для отображения
           </p>
         ) : (
-          <SolveList solves={solves} />
+          <SolveList solves={solves} editSolveAction={editStatsSolve} />
         )}
       </div>
     </div>

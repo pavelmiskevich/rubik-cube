@@ -25,8 +25,16 @@ interface SmartTimerProps {
   canSave?: boolean;
   /** Состояние машины таймера — по нему включается режим фокуса. */
   onStateChange?: (state: TimerState) => void;
-  /** Завершённая сборка в миллисекундах, до применения штрафов. */
-  onSolve?: (timeMs: number) => void;
+  /**
+   * Завершённая сборка в миллисекундах, до применения штрафов. `attempt` —
+   * номер замера в этом таймере: по нему onSaved сообщит, какой сборке
+   * достался идентификатор, даже если ответы сервера придут не по порядку.
+   */
+  onSolve?: (timeMs: number, attempt: number) => void;
+  /** Сборка записана в базу; по `id` её правят и удаляют (#122). */
+  onSaved?: (attempt: number, id: string) => void;
+  /** Записать сборку не удалось: идентификатора у неё не будет. */
+  onSaveFailed?: (attempt: number) => void;
 }
 
 export default function SmartTimer({
@@ -35,6 +43,8 @@ export default function SmartTimer({
   canSave = true,
   onStateChange,
   onSolve,
+  onSaved,
+  onSaveFailed,
 }: SmartTimerProps) {
   const [timerState, setTimerState] = useState<TimerState>("IDLE");
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -55,6 +65,9 @@ export default function SmartTimer({
   // пересобрались бы все обработчики, поведение которых закреплено 29 тестами.
   const onStateChangeRef = useRef(onStateChange);
   const onSolveRef = useRef(onSolve);
+  const onSavedRef = useRef(onSaved);
+  const onSaveFailedRef = useRef(onSaveFailed);
+  const attemptRef = useRef(0);
 
   useEffect(() => {
     scrambleRef.current = scramble;
@@ -67,7 +80,9 @@ export default function SmartTimer({
   useEffect(() => {
     onStateChangeRef.current = onStateChange;
     onSolveRef.current = onSolve;
-  }, [onStateChange, onSolve]);
+    onSavedRef.current = onSaved;
+    onSaveFailedRef.current = onSaveFailed;
+  }, [onStateChange, onSolve, onSaved, onSaveFailed]);
 
   // The running time is written straight to the DOM: re-rendering React 60
   // times a second to move two digits is wasted work.
@@ -112,7 +127,8 @@ export default function SmartTimer({
     updateDisplay(elapsed);
 
     // До проверки canSave: живые средние нужны и тому, кто не вошёл.
-    onSolveRef.current?.(Math.round(elapsed));
+    const attempt = ++attemptRef.current;
+    onSolveRef.current?.(Math.round(elapsed), attempt);
 
     if (!canSave) return;
 
@@ -120,11 +136,17 @@ export default function SmartTimer({
     // silently unrecorded while the UI showed a finished time.
     saveSolve(Math.round(elapsed), scrambleRef.current, lessonSlugRef.current).then(
       (result) => {
-        if (!result.success) setSaveError(result.error);
+        if (result.success) {
+          onSavedRef.current?.(attempt, result.id);
+          return;
+        }
+        setSaveError(result.error);
+        onSaveFailedRef.current?.(attempt);
       },
       (error) => {
         console.error("saveSolve failed", error);
         setSaveError("Не удалось сохранить результат");
+        onSaveFailedRef.current?.(attempt);
       }
     );
   }, [canSave, setState, updateDisplay]);
@@ -161,7 +183,12 @@ export default function SmartTimer({
 
   const handlePointerDown = (event: React.PointerEvent) => {
     event.preventDefault();
-    if (stateRef.current === "IDLE") {
+    // STOPPED на нажатии случается только после остановочного клика, чьё
+    // отпускание ушло за пределы таймера: до него оно не дошло и таймер не
+    // вернулся в покой. Взводим как из IDLE — иначе первый старт, следующий за
+    // таким отпусканием, лишь гасит результат, а человек уже крутит куб.
+    // Отпускание внутри таймера по-прежнему возвращает STOPPED в IDLE.
+    if (stateRef.current === "IDLE" || stateRef.current === "STOPPED") {
       arm();
     } else if (stateRef.current === "RUNNING") {
       stopTimer();

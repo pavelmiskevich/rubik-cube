@@ -9,7 +9,7 @@
 # Что делает:
 #   1. pg_dump изнутри контейнера базы — пароль из .env скрипту не нужен.
 #   2. Восстанавливает дамп в одноразовый контейнер без сети и сверяет число
-#      строк в каждой таблице с живой базой. Дамп, который не восстановился,
+#      строк в каждой таблице с тем же снимком базы. Дамп, который не восстановился,
 #      копией не считается: запуск падает, прежние копии не трогаются.
 #   3. Хранит BACKUP_KEEP последних дампов в BACKUP_ROOT (только root).
 #   4. Шифрует последний дамп открытыми ключами age из backup-recipients.txt и
@@ -57,7 +57,7 @@ compose() {
 # кавычки одинарные — переменные раскрывает shell контейнера, а не хоста.
 # shellcheck disable=SC2016
 live_psql() {
-  compose exec -T db sh -c 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -X -At -v ON_ERROR_STOP=1'
+  compose exec -T db sh -c 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -X -qAt -v ON_ERROR_STOP=1'
 }
 
 check_psql() {
@@ -65,10 +65,10 @@ check_psql() {
 }
 
 # Строки «таблица число» по всем таблицам схемы public, точным count(*).
-row_counts() {
-  "$1" <<'SQL'
+row_count_queries() {
+  cat <<'SQL'
 SELECT format('SELECT %L || '' '' || count(*) FROM %I.%I', tablename, schemaname, tablename)
-FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename
+FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename COLLATE "C"
 \gexec
 SQL
 }
@@ -84,17 +84,40 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Число строк до и после дампа: снимок, который делает pg_dump, лежит между
-# ними, и в восстановленной базе каждой таблицы должно быть не меньше и не
-# больше, чем в этих двух замерах.
-row_counts live_psql > "$work/before"
-# shellcheck disable=SC2016 # раскрывает shell контейнера, как в live_psql
-compose exec -T db sh -c \
-  'exec pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom --no-owner --no-acl' \
-  > "$work/dump"
-row_counts live_psql > "$work/after"
+# Открытая транзакция удерживает снимок, пока pg_dump не закончит.
+# Та же транзакция затем считает строки, даже если живая база уже изменилась.
+dump_and_count() (
+  local snapshot snapshot_pid snapshot_input snapshot_output
+  mkfifo "$work/snapshot-input" "$work/snapshot-output"
+  live_psql < "$work/snapshot-input" > "$work/snapshot-output" &
+  snapshot_pid=$!
+  exec {snapshot_input}>"$work/snapshot-input" {snapshot_output}<"$work/snapshot-output"
+  trap '
+    if [[ -v snapshot_input ]]; then exec {snapshot_input}>&-; fi
+    exec {snapshot_output}<&-
+    wait "$snapshot_pid" || true
+  ' EXIT
 
-if [[ ! -s "$work/before" ]]; then
+  printf '%s\n' 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;' \
+    'SELECT pg_export_snapshot();' >&"$snapshot_input"
+  if ! IFS= read -r snapshot <&"$snapshot_output" || [[ -z "$snapshot" ]]; then
+    echo "Не удалось получить согласованный снимок базы" >&2
+    return 1
+  fi
+
+  # shellcheck disable=SC2016 # раскрывает shell контейнера, как в live_psql
+  compose exec -T db sh -c \
+    'exec pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --snapshot="$1" --format=custom --no-owner --no-acl' \
+    sh "$snapshot" </dev/null > "$work/dump"
+  { row_count_queries; printf 'COMMIT;\n'; } >&"$snapshot_input"
+  exec {snapshot_input}>&-
+  unset snapshot_input
+  cat <&"$snapshot_output" > "$work/expected"
+  wait "$snapshot_pid"
+)
+dump_and_count
+
+if [[ ! -s "$work/expected" ]]; then
   echo "В базе нет ни одной таблицы — дамп не той базы?" >&2
   exit 1
 fi
@@ -119,23 +142,10 @@ done
 
 docker exec -i "$check" pg_restore -U check -d check --no-owner --no-acl --exit-on-error \
   < "$work/dump"
-row_counts check_psql > "$work/restored"
+row_count_queries | check_psql > "$work/restored"
 
-if ! awk '
-  FNR == 1 { file++ }
-  { count[file, $1] = $2; tables[$1] = 1 }
-  END {
-    for (t in tables) {
-      before = count[1, t] + 0; after = count[2, t] + 0
-      low = before < after ? before : after
-      high = before < after ? after : before
-      if (!((3, t) in count) || count[3, t] < low || count[3, t] > high) {
-        printf "Таблица %s: в базе %d…%d строк, в копии %s\n", t, low, high, count[3, t] > "/dev/stderr"
-        bad = 1
-      }
-    }
-    exit bad
-  }' "$work/before" "$work/after" "$work/restored"; then
+if ! diff -u --label "Снимок базы" --label "Восстановленная копия" \
+  "$work/expected" "$work/restored" >&2; then
   echo "Копия не совпала с базой — не сохранена" >&2
   exit 1
 fi

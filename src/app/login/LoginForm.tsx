@@ -10,6 +10,24 @@ import Card from "@/components/ui/Card";
 import Field from "@/components/ui/Field";
 import { EMAIL_MAX_LENGTH } from "@/lib/credentialLimits";
 
+/**
+ * Действие входа отвечает не всегда: соединение может быть сброшено, сайт —
+ * кратковременно недоступен. Без catch исключение из действия уходит в React,
+ * кнопка навсегда остаётся «Загрузка...», а без границы ошибок роняется и вся
+ * страница (#137).
+ */
+const NETWORK_ERROR = "Не получилось связаться с сайтом, попробуйте ещё раз";
+
+/**
+ * Успешный signIn завершается служебной ошибкой NEXT_REDIRECT: на странице её
+ * ловит роутер и уходит по адресу. Это не сбой, и форма её глотать не вправе —
+ * иначе пользователь останется на входе.
+ */
+function isRedirectError(error: unknown): boolean {
+  const digest = (error as { digest?: unknown } | null)?.digest;
+  return typeof digest === "string" && digest.startsWith("NEXT_REDIRECT;");
+}
+
 /** `google` — подключён ли провайдер Google; решает сервер (#124). */
 export default function LoginForm({ google }: { google: boolean }) {
   const [error, setError] = useState<string | null>(null);
@@ -20,9 +38,15 @@ export default function LoginForm({ google }: { google: boolean }) {
   async function handleSubmit(formData: FormData) {
     setLoading(true);
     setError(null);
-    const res = await loginUser(formData);
-    if (res?.error) {
-      setError(res.error);
+    try {
+      const res = await loginUser(formData);
+      if (res?.error) {
+        setError(res.error);
+      }
+    } catch (caught) {
+      if (isRedirectError(caught)) throw caught;
+      setError(NETWORK_ERROR);
+    } finally {
       setLoading(false);
     }
   }

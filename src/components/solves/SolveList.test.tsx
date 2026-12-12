@@ -2,7 +2,8 @@
  * @jest-environment jsdom
  */
 
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import SolveList from "./SolveList";
 import { formatSolveDate } from "@/lib/format";
 import type { SolveEntry } from "@/lib/solves";
@@ -20,6 +21,37 @@ function history(count: number): SolveEntry[] {
 }
 
 describe("SolveList", () => {
+  it("правит выбранную сборку и снимает повторно выбранный штраф", async () => {
+    const user = userEvent.setup();
+    const edit = jest.fn().mockResolvedValue({ success: true });
+    const [older, newer] = history(2);
+    const { rerender } = render(<SolveList solves={[older, newer]} editSolveAction={edit} />);
+    const olderRow = () => within(screen.getAllByRole("listitem")[1]);
+
+    await user.click(olderRow().getByRole("button", { name: "+2" }));
+    expect(edit).toHaveBeenLastCalledWith(older.id, "plusTwo");
+
+    rerender(<SolveList solves={[{ ...older, isPlusTwo: true }, newer]} editSolveAction={edit} />);
+    const plusTwo = olderRow().getByRole("button", { name: "+2", pressed: true });
+    await waitFor(() => expect(plusTwo).toHaveProperty("disabled", false));
+    await user.click(plusTwo);
+    expect(edit).toHaveBeenLastCalledWith(older.id, "none");
+
+    await user.click(olderRow().getByRole("button", { name: "Удалить" }));
+    expect(edit).toHaveBeenLastCalledWith(older.id, "delete");
+  });
+
+  it("показывает отказ сервера в строке и оставляет сборку в списке", async () => {
+    const edit = jest.fn().mockResolvedValue({ success: false, error: "Сборка не найдена" });
+    render(<SolveList solves={history(1)} editSolveAction={edit} />);
+
+    await userEvent.click(screen.getByRole("button", { name: "Удалить" }));
+
+    const row = within(screen.getByRole("listitem"));
+    expect((await row.findByRole("alert")).textContent).toBe("Сборка не найдена");
+    expect(row.getByRole("button", { name: "Удалить" })).toHaveProperty("disabled", false);
+  });
+
   it("свежие сверху, каждая подписана своим моментом", () => {
     const solves = history(3);
     render(<SolveList solves={solves} />);
@@ -28,6 +60,7 @@ describe("SolveList", () => {
     expect(items.map((item) => item.querySelector("time")?.dateTime)).toEqual(
       [...solves].reverse().map((solve) => solve.createdAt.toISOString())
     );
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
   });
 
   it("подпись не зависит от места в выборке, когда сборок больше двухсот", () => {
