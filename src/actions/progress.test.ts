@@ -8,6 +8,8 @@ const auth = jest.fn();
 const upsert = jest.fn();
 const findMany = jest.fn();
 const transaction = jest.fn();
+const runTransaction = (run: (tx: unknown) => Promise<number>) =>
+  run({ lessonProgress: { findMany, upsert } });
 
 jest.mock("@/auth", () => ({ auth: () => auth() }));
 jest.mock("@/lib/prisma", () => ({
@@ -32,6 +34,7 @@ beforeEach(() => {
   upsert.mockReset();
   findMany.mockReset();
   transaction.mockReset();
+  transaction.mockImplementation(runTransaction);
   // Счётчики лимитов — на globalThis, общие для всех тестов файла.
   (globalThis as { rateLimitBuckets?: Map<string, unknown> }).rateLimitBuckets?.clear();
   jest.spyOn(console, "error").mockImplementation(() => {});
@@ -142,16 +145,52 @@ describe("getLessonProgressForUser", () => {
 describe("mergeLessonProgress — прогресс анонима в аккаунт при входе", () => {
   const other = LESSONS[1];
 
-  /** Каждый upsert в транзакции узнаётся по своим аргументам. */
   function signedIn(rows: { lessonSlug: string; stepIndex: number; completed: boolean }[]) {
     auth.mockResolvedValue({ user: { id: "user-1" } });
     findMany.mockResolvedValue(rows);
-    upsert.mockImplementation((args: unknown) => ({ upsert: args }));
-    transaction.mockImplementation(async (ops: unknown[]) => ops);
+    upsert.mockResolvedValue({});
   }
 
-  const written = () =>
-    (transaction.mock.calls[0]?.[0] ?? []).map((op: { upsert: unknown }) => op.upsert);
+  const written = () => upsert.mock.calls.map(([args]) => args);
+
+  it.each([
+    ["обновила шаг", "P2034", [{ lessonSlug: lesson.slug, stepIndex: 1, completed: false }]],
+    ["создала строку", "P2002", []],
+  ] as const)("другая вкладка %s после чтения — перенос перечитывает шаг", async (_, code, before) => {
+    signedIn([{ lessonSlug: lesson.slug, stepIndex: 4, completed: false }]);
+    findMany.mockResolvedValueOnce(before);
+    upsert.mockRejectedValueOnce({ code });
+
+    const result = await mergeLessonProgress({ [lesson.slug]: { stepIndex: 2, completed: true } });
+
+    expect(result).toEqual({ success: true, written: 1 });
+    expect(transaction).toHaveBeenCalledTimes(2);
+    expect(transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: "Serializable" });
+    expect(findMany).toHaveBeenCalledTimes(2);
+    expect(written().map((write) => write.update)).toEqual([
+      { stepIndex: 2, completed: true },
+      { stepIndex: 4, completed: true },
+    ]);
+  });
+
+  it("после конфликта аккаунт уже впереди — отменённая запись не входит в written", async () => {
+    signedIn([{ lessonSlug: lesson.slug, stepIndex: 4, completed: true }]);
+    findMany.mockResolvedValueOnce([]);
+    upsert.mockRejectedValueOnce({ code: "P2034" });
+
+    const result = await mergeLessonProgress({ [lesson.slug]: { stepIndex: 2, completed: false } });
+
+    expect(result).toEqual({ success: true, written: 0 });
+    expect(upsert).toHaveBeenCalledTimes(1);
+  });
+
+  it("ограничивает число повторов и сообщает о неудаче переноса", async () => {
+    signedIn([]);
+    transaction.mockRejectedValue({ code: "P2034" });
+    const result = await mergeLessonProgress({ [lesson.slug]: { stepIndex: 1, completed: false } });
+    expect(result.success).toBe(false);
+    expect(transaction).toHaveBeenCalledTimes(3);
+  });
 
   it("без входа ничего не читает и не пишет", async () => {
     auth.mockResolvedValue(null);
@@ -193,7 +232,7 @@ describe("mergeLessonProgress — прогресс анонима в аккау�
     const result = await mergeLessonProgress({ [lesson.slug]: { stepIndex: 1, completed: false } });
 
     expect(result).toEqual({ success: true, written: 0 });
-    expect(transaction).not.toHaveBeenCalled();
+    expect(transaction).toHaveBeenCalledTimes(1);
     expect(upsert).not.toHaveBeenCalled();
   });
 
@@ -243,7 +282,8 @@ describe("mergeLessonProgress — прогресс анонима в аккау�
     // Прочитать не вышло — писать вслепую нельзя: так можно откатить прогресс,
     // который в базе дальше локального.
     expect(result).toEqual({ success: false, error: expect.any(String) });
-    expect(transaction).not.toHaveBeenCalled();
+    expect(upsert).not.toHaveBeenCalled();
+    expect(transaction).toHaveBeenCalledTimes(1);
     expect(console.error).toHaveBeenCalled();
   });
 
@@ -254,6 +294,7 @@ describe("mergeLessonProgress — прогресс анонима в аккау�
     const result = await mergeLessonProgress({ [lesson.slug]: { stepIndex: 1, completed: false } });
 
     expect(result).toEqual({ success: false, error: expect.any(String) });
+    expect(transaction).toHaveBeenCalledTimes(1);
     expect(console.error).toHaveBeenCalled();
   });
 });
@@ -264,7 +305,6 @@ describe("лимиты частоты прогресса (#126)", () => {
     auth.mockResolvedValue({ user: { id: "user-1" } });
     upsert.mockResolvedValue({});
     findMany.mockResolvedValue([]);
-    transaction.mockImplementation(async (ops: unknown[]) => ops);
   });
 
   it("сохранение места в уроке: 120 в минуту проходят, дальше отказ без записи", async () => {
