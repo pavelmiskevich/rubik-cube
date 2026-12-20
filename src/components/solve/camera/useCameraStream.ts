@@ -27,12 +27,19 @@ export function useCameraStream() {
     сразу останавливается — иначе камера осталась бы включённой без экрана.
   */
   const attemptRef = useRef(0);
+  /*
+    Разрешение ещё у браузера в руках: запрос отправлен, потока нет. Уход со
+    страницы застигает именно этот момент — попытку надо отменить и её, иначе
+    сохранившийся экземпляр страницы примет поздно выданный поток (#182).
+  */
+  const pendingRef = useRef(false);
 
   const [status, setStatus] = useState<CameraStatus>("idle");
   const [problem, setProblem] = useState<CameraProblem | null>(null);
 
   const release = useCallback(() => {
     attemptRef.current += 1;
+    pendingRef.current = false;
     const stream = streamRef.current;
     streamRef.current = null;
     stream?.getTracks().forEach((track) => track.stop());
@@ -66,6 +73,7 @@ export function useCameraStream() {
 
     release();
     const attempt = attemptRef.current;
+    pendingRef.current = true;
     setProblem(null);
     setStatus("starting");
 
@@ -81,10 +89,13 @@ export function useCameraStream() {
       });
 
       if (attempt !== attemptRef.current) {
+        // Попытку уже отменили (уход со страницы, «Отмена», размонтирование).
+        // Устаревшее продолжение не трогает и флаг: он принадлежит новой попытке.
         stream.getTracks().forEach((track) => track.stop());
         return;
       }
 
+      pendingRef.current = false;
       streamRef.current = stream;
       stream.getVideoTracks().forEach((track) => {
         track.addEventListener("ended", () => {
@@ -112,10 +123,14 @@ export function useCameraStream() {
   // Ушли со страницы — камеру выключить.
   useEffect(() => release, [release]);
 
-  // Страницу убрали в кеш истории: камера не должна работать за закрытой вкладкой.
+  /*
+    Страницу убрали в кеш истории: камера не должна работать за закрытой
+    вкладкой. Отменяем и ожидающую попытку: потока ещё нет, но разрешение,
+    пришедшее после ухода, принять нельзя — его дорожки гасятся сразу (#182).
+  */
   useEffect(() => {
     const onPageHide = () => {
-      if (streamRef.current) fail("ended");
+      if (streamRef.current || pendingRef.current) fail("ended");
     };
     window.addEventListener("pagehide", onPageHide);
     return () => window.removeEventListener("pagehide", onPageHide);
