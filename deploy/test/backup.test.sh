@@ -116,10 +116,14 @@ compose exec -T db psql -q -U rubik -d rubik -v ON_ERROR_STOP=1 \
   -c 'DELETE FROM "Solve" WHERE id > 100' \
   -c 'CREATE TABLE "Later" (id serial PRIMARY KEY, "userId" text REFERENCES "User"(id))' \
   -c "INSERT INTO \"Later\" (\"userId\") VALUES ('u1')"
-# Команда — та же, что в deploy/README.md, раздел «Восстановление».
+# Команда — та же, что в deploy/README.md, раздел «Восстановление»: схема public
+# пересоздаётся с CASCADE в той же транзакции перед дампом, иначе pg_restore
+# --clean не справляется с наросшей схемой (#216). pg_restore в режиме -f -
+# к базе не подключается — клиент берётся из контейнера базы.
 # shellcheck disable=SC2016
-compose exec -T db sh -c 'exec pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --no-owner --no-acl --single-transaction' \
-  < "$dump"
+{ echo 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;';
+  compose exec -T db pg_restore --no-owner --no-acl -f - < "$dump"; } |
+  compose exec -T db sh -c 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -X -v ON_ERROR_STOP=1 --single-transaction'
 solves=$(compose exec -T db psql -U rubik -d rubik -At -c 'SELECT count(*) FROM "Solve"')
 [[ "$solves" == 500 ]] || fail "после восстановления сборок $solves, а не 500"
 # Таблицы схемы, наросшей после копии, в базе остаться не должно: без её
