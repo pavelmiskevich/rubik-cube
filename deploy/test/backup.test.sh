@@ -110,15 +110,24 @@ grep -q 'rubik-cube-20200101T000000Z.dump' <<< "$kept" && fail "старый д�
 ok "остались три новейших: $(tr '\n' ' ' <<< "$kept")"
 
 echo "Восстановление по README"
+# Схема сверх копии: таблица «Later» с внешним ключом на «User» — ровно то,
+# на чём восстановление по README ломалось целиком (#216).
 compose exec -T db psql -q -U rubik -d rubik -v ON_ERROR_STOP=1 \
-  -c 'DELETE FROM "Solve" WHERE id > 100' -c 'CREATE TABLE "Later" (id int)'
+  -c 'DELETE FROM "Solve" WHERE id > 100' \
+  -c 'CREATE TABLE "Later" (id serial PRIMARY KEY, "userId" text REFERENCES "User"(id))' \
+  -c "INSERT INTO \"Later\" (\"userId\") VALUES ('u1')"
 # Команда — та же, что в deploy/README.md, раздел «Восстановление».
 # shellcheck disable=SC2016
 compose exec -T db sh -c 'exec pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --no-owner --no-acl --single-transaction' \
   < "$dump"
 solves=$(compose exec -T db psql -U rubik -d rubik -At -c 'SELECT count(*) FROM "Solve"')
 [[ "$solves" == 500 ]] || fail "после восстановления сборок $solves, а не 500"
-ok "удалённые строки вернулись из копии"
+# Таблицы схемы, наросшей после копии, в базе остаться не должно: без её
+# удаления следующий prisma migrate deploy споткнулся бы о «already exists».
+later=$(compose exec -T db psql -U rubik -d rubik -At -c \
+  "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename = 'Later'")
+[[ "$later" == 0 ]] || fail 'после восстановления осталась таблица «Later» из новой схемы'
+ok "старые данные вернулись из копии, таблица новой схемы удалена"
 
 # Отказы: копия не опубликована, прежняя на заборе не тронута, мусора нет.
 published=$(sha256sum "$outgoing/latest.dump.age" "$outgoing/latest.stamp")
