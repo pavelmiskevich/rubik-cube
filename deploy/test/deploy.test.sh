@@ -41,9 +41,9 @@ cleanup() {
   if [[ -n "$registry" ]]; then
     docker images "$registry/rubik-cube" --format '{{.ID}}' \
       | xargs -r docker image rm -f >/dev/null 2>&1 || true
+    docker images "$registry/other-project" --format '{{.ID}}' \
+      | xargs -r docker image rm -f >/dev/null 2>&1 || true
   fi
-  docker images "$project-stray" --format '{{.ID}}' \
-    | xargs -r docker image rm -f >/dev/null 2>&1 || true
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -217,16 +217,22 @@ ok "вторая выкладка поверх идущей отвергнута
 
 echo "Осиротевшие <none>-образы"
 # Перезапуск выкладки или откат через workflow_dispatch пересобирает образы с
-# новым digest. Скачивая обновлённый тег, docker оставляет прежний образ под
-# адресом проекта с тегом <none>: он держится за digest-ссылку. Удалить его
-# как "$IMAGE:<none>" нельзя — invalid reference format, и гигабайты висели
-# на диске вечно (#218). Тот же шаг моделируем переразметкой тега в реестре.
+# новым digest. Прежний локальный образ остаётся под адресом проекта с тегом
+# <none>: он держится за digest-ссылку. Удалить его как "$IMAGE:<none>"
+# нельзя — invalid reference format, и гигабайты висели на диске вечно (#218).
+# На сервере это состояние возникает после скачивания переразмеченного тега,
+# но по-разному: overlay2 (обычный docker на сервере) сохраняет прежнюю
+# digest-ссылку, а containerd (раннеры GitHub Actions) — выбрасывает старый
+# образ. Поэтому на поведение хранилища не полагаемся: переразмечаем тег в
+# реестре и явно тянем прежний digest — адрес проекта с тегом <none>
+# получается при любом хранилище.
 docker build -q -t "$registry/rubik-cube:orphan" - >/dev/null <<'EOF'
 FROM busybox:1.36.1
 RUN touch /orphan
 EOF
-docker push -q "$registry/rubik-cube:orphan" >/dev/null
-docker pull -q "$registry/rubik-cube:orphan" >/dev/null   # digest-ссылка, как при скачивании выкладкой
+old_digest=$(docker push "$registry/rubik-cube:orphan" | sed -n 's/.*digest: \(sha256:[0-9a-f]*\).*/\1/p')
+[[ -n "$old_digest" ]] || fail "push не выдал digest прежней сборки"
+docker pull -q "$registry/rubik-cube:orphan" >/dev/null
 orphan=$(docker images -q "$registry/rubik-cube:orphan")  # ID прежней сборки — он и осиротеет
 docker build -q -t "$registry/rubik-cube:orphan" - >/dev/null <<'EOF'
 FROM busybox:1.36.1
@@ -234,16 +240,26 @@ RUN touch /new-digest
 EOF
 docker push -q "$registry/rubik-cube:orphan" >/dev/null
 docker pull -q "$registry/rubik-cube:orphan" >/dev/null
-# Висящий <none>-образ чужого проекта скрипт трогать не должен.
-stray=$(docker build -q -t "$project-stray:keep" - <<'EOF'
+docker pull -q "$registry/rubik-cube@$old_digest" >/dev/null  # осиротевший: digest-ссылка, тег <none>
+# Висящий <none>-образ чужого проекта скрипт трогать не должен: та же
+# переразметка тега с явным pull прежнего digest, что выше, только в адресе
+# другого проекта. Через rmi тега не делаем: overlay2 при удалении тега
+# снимает и digest-ссылку, образ исчезает сам, и проверка превратилась бы
+# в проверку поведения хранилища.
+stray=$(docker build -q -t "$registry/other-project:keep" - <<'EOF'
 FROM busybox:1.36.1
 RUN touch /stray-old
 EOF
 )
-docker build -q -t "$project-stray:keep" - >/dev/null <<'EOF'
+stray_digest=$(docker push "$registry/other-project:keep" | sed -n 's/.*digest: \(sha256:[0-9a-f]*\).*/\1/p')
+docker pull -q "$registry/other-project:keep" >/dev/null
+docker build -q -t "$registry/other-project:keep" - >/dev/null <<'EOF'
 FROM busybox:1.36.1
 RUN touch /stray-new
 EOF
+docker push -q "$registry/other-project:keep" >/dev/null
+docker pull -q "$registry/other-project:keep" >/dev/null
+docker pull -q "$registry/other-project@$stray_digest" >/dev/null  # осиротевший чужой: тег <none>
 grep -qx '<none>' < <(docker images "$registry/rubik-cube" --format '{{.Tag}}') \
   || fail "стенд не создал <none>-образ проекта — сценарий ни о чём"
 build_app "$E" E ok; build_migrate "$E" E 0
