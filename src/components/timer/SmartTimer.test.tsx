@@ -336,3 +336,53 @@ describe("SmartTimer: сохранение", () => {
     expect(consoleError).toHaveBeenCalled();
   });
 });
+
+describe("SmartTimer: смена способа управления (#205)", () => {
+  it("первый старт пробелом после отпускания мыши вне таймера не теряется (#205)", async () => {
+    const user = userEvent.setup();
+    const onStateChange = jest.fn();
+    const onSolve = jest.fn();
+    render(<SmartTimer onStateChange={onStateChange} onSolve={onSolve} />);
+
+    // Старт и остановка мышью, но отпускание ушло за пределы таймера: до таймера
+    // оно не доходит, и таймер остаётся остановленным (STOPPED).
+    fireEvent.pointerDown(timer());
+    fireEvent.pointerUp(timer());
+    expect(state()).toBe("RUNNING");
+
+    now += 12_000;
+    fireEvent.pointerDown(timer());
+    expect(state()).toBe("STOPPED");
+    fireEvent.pointerLeave(timer());
+    fireEvent.pointerUp(document.body);
+    expect(state()).toBe("STOPPED");
+    await flush();
+    expect(onSolve.mock.calls).toEqual([[12000, 1]]);
+
+    // Теперь берёмся за пробел. Первое нажатие должно взвести (READY), а
+    // отпускание — запустить отсчёт (RUNNING), а не просто погасить результат.
+    await user.keyboard("[Space>]");
+    expect(state()).toBe("READY");
+    await user.keyboard("[/Space]");
+    expect(state()).toBe("RUNNING");
+
+    // Предыдущая попытка при этом записана ровно один раз.
+    expect(onSolve).toHaveBeenCalledTimes(1);
+  });
+
+  it("зажатый пробел-остановка с автоповтором не взводит новый замер (#205)", async () => {
+    const user = userEvent.setup();
+    render(<SmartTimer />);
+
+    // Полный цикл: старт пробелом, затем тем же пробелом останавливаем.
+    await user.keyboard("[Space>][/Space]");
+    now += 3_000;
+    await user.keyboard("[Space>]");
+    expect(state()).toBe("STOPPED");
+
+    // Держат пробел — автоповтор не должен взвести новую сборку из STOPPED.
+    fireEvent.keyDown(window, { code: "Space", key: " ", repeat: true });
+    fireEvent.keyDown(window, { code: "Space", key: " ", repeat: true });
+    expect(state()).toBe("STOPPED");
+  });
+});

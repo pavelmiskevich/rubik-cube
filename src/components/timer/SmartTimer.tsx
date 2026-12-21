@@ -156,7 +156,13 @@ export default function SmartTimer({
       if (event.code === "Space") event.preventDefault();
       if (event.repeat) return;
 
-      if (stateRef.current === "IDLE" && event.code === "Space") {
+      // Взводим и из STOPPED — как в handlePointerDown (#199). В STOPPED клавиша
+      // попадает, когда мышь остановила таймер, а её отпускание ушло за пределы
+      // таймера и не вернула его в покой: иначе первое нажатие пробела лишь гасит
+      // результат (keyup из STOPPED ведёт в IDLE), а человек уже крутит куб.
+      // Автоповтор зажатой клавиши отсекается выше, поэтому удержание остановки не
+      // взводит новую сборку (#205).
+      if ((stateRef.current === "IDLE" || stateRef.current === "STOPPED") && event.code === "Space") {
         arm();
       } else if (stateRef.current === "RUNNING") {
         stopTimer();
