@@ -10,6 +10,13 @@ export type CameraStatus = "idle" | "starting" | "live" | "problem";
 const MAX_FRAME = 480;
 
 /**
+ * Меньше этого кадра брать нечего: под середины клеток сетки 3×3 не остаётся
+ * ни пикселя, а виртуальные камеры способные отдать и несколько пикселей
+ * вовсе. Такой кадр — не кадр (#224).
+ */
+const MIN_FRAME = 12;
+
+/**
  * Поток с камеры: включить, выключить, взять кадр под сеткой.
  *
  * Камера — чувствительное разрешение, и индикатор на телефоне должен гаснуть,
@@ -136,10 +143,10 @@ export function useCameraStream() {
     return () => window.removeEventListener("pagehide", onPageHide);
   }, [fail]);
 
-  /** Пиксели квадрата под сеткой; `null`, если кадра ещё нет. */
+  /** Пиксели квадрата под сеткой; `null`, если кадра ещё нет или он микрокадр. */
   const grab = useCallback((): PixelImage | null => {
     const video = videoRef.current;
-    if (!video || video.videoWidth === 0 || video.videoHeight === 0) return null;
+    if (!video || video.videoWidth < MIN_FRAME || video.videoHeight < MIN_FRAME) return null;
 
     const { x, y, size } = guideSquare(video.videoWidth, video.videoHeight);
     const side = Math.min(size, MAX_FRAME);
