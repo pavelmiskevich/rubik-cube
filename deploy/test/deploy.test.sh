@@ -36,16 +36,21 @@ registry=""
 cleanup() {
   if [[ -f "$app/image.env" ]]; then compose down -v --remove-orphans >/dev/null 2>&1 || true; fi
   docker rm -f "$registry_name" >/dev/null 2>&1 || true
+  # По ID, а не по Repository:Tag: осиротевшие <none>-образы иначе не удаляются
+  # и остаются на хосте после красного прогона (#218).
   if [[ -n "$registry" ]]; then
-    docker images "$registry/rubik-cube" --format '{{.Repository}}:{{.Tag}}' \
+    docker images "$registry/rubik-cube" --format '{{.ID}}' \
       | xargs -r docker image rm -f >/dev/null 2>&1 || true
   fi
+  docker images "$project-stray" --format '{{.ID}}' \
+    | xargs -r docker image rm -f >/dev/null 2>&1 || true
   rm -rf "$work"
 }
 trap cleanup EXIT
 
 sha_of() { printf '%040d' 0 | tr 0 "$1"; }
 A=$(sha_of a) B=$(sha_of b) C=$(sha_of c) D=$(sha_of d) L=$(sha_of e) MISSING=$(sha_of f)
+E=$(sha_of 1) H=$(sha_of 2)
 
 # Код выхода — в $status, вывод (stdout и stderr) — в $out.
 deploy() {
@@ -200,10 +205,77 @@ sleep 1
 deploy "$B"
 kill "$holder"
 wait "$holder" 2>/dev/null || true
+# flock(1) из busybox fork-ит команду, а не подменяет себя: kill владельца
+# не всегда догоняет sleep, и блокировка висела бы до конца его сна. Ждём
+# фактического освобождения — следующие сценарии не зависят от реализации.
+for _ in $(seq 1 40); do flock -n "$app" true 2>/dev/null && break; sleep 1; done
+flock -n "$app" true 2>/dev/null || fail "блокировка $app не освободилась"
 [[ $status -ne 0 ]] || fail "вторая выкладка поверх идущей не отвергнута"
 grep -q "Выкладка уже идёт" <<< "$out" || fail "нет сообщения о блокировке"
 [[ "$(tag_in_file)" == "$L" ]] || fail "отвергнутая выкладка поменяла image.env"
 ok "вторая выкладка поверх идущей отвергнута, блокировка — на каталоге проекта"
+
+echo "Осиротевшие <none>-образы"
+# Перезапуск выкладки или откат через workflow_dispatch пересобирает образы с
+# новым digest. Скачивая обновлённый тег, docker оставляет прежний образ под
+# адресом проекта с тегом <none>: он держится за digest-ссылку. Удалить его
+# как "$IMAGE:<none>" нельзя — invalid reference format, и гигабайты висели
+# на диске вечно (#218). Тот же шаг моделируем переразметкой тега в реестре.
+docker build -q -t "$registry/rubik-cube:orphan" - >/dev/null <<'EOF'
+FROM busybox:1.36.1
+RUN touch /orphan
+EOF
+docker push -q "$registry/rubik-cube:orphan" >/dev/null
+docker pull -q "$registry/rubik-cube:orphan" >/dev/null   # digest-ссылка, как при скачивании выкладкой
+orphan=$(docker images -q "$registry/rubik-cube:orphan")  # ID прежней сборки — он и осиротеет
+docker build -q -t "$registry/rubik-cube:orphan" - >/dev/null <<'EOF'
+FROM busybox:1.36.1
+RUN touch /new-digest
+EOF
+docker push -q "$registry/rubik-cube:orphan" >/dev/null
+docker pull -q "$registry/rubik-cube:orphan" >/dev/null
+# Висящий <none>-образ чужого проекта скрипт трогать не должен.
+stray=$(docker build -q -t "$project-stray:keep" - <<'EOF'
+FROM busybox:1.36.1
+RUN touch /stray-old
+EOF
+)
+docker build -q -t "$project-stray:keep" - >/dev/null <<'EOF'
+FROM busybox:1.36.1
+RUN touch /stray-new
+EOF
+grep -qx '<none>' < <(docker images "$registry/rubik-cube" --format '{{.Tag}}') \
+  || fail "стенд не создал <none>-образ проекта — сценарий ни о чём"
+build_app "$E" E ok; build_migrate "$E" E 0
+deploy "$E"
+[[ $status -eq 0 ]] || fail "выкладка E упала (код $status)"
+[[ "$(served)" == "ok E" ]] || fail "отвечает не E: $(served)"
+docker image inspect "$orphan" >/dev/null 2>&1 \
+  && fail "осиротевший <none>-образ проекта остался на диске"
+docker image inspect "$stray" >/dev/null 2>&1 \
+  || fail "выкладка удалила чужой <none>-образ"
+tags=$(docker images "$registry/rubik-cube" --format '{{.Tag}}' | sort | tr '\n' ' ')
+expected=$(printf '%s\n' "$E" "migrate-$E" "$L" "migrate-$L" | sort | tr '\n' ' ')
+[[ "$tags" == "$expected" ]] || fail "после выкладки E остались образы: $tags"
+ok "<none> проекта удалён, чужой образ и прежний L на месте"
+
+echo "Сбой первой выкладки"
+# image.env нет совсем — так выглядит первая выкладка нового каталога. Если
+# приложение не поднялось, откатывать не на чего, но тег в image.env уже
+# записан шагом 3: оставив файл, следующий запуск принял бы непроверившийся
+# SHA за прежнюю версию и полезл бы на него откатываться (#218).
+mv "$app/image.env" "$work/image.env.hidden"
+build_app "$H" H hung; build_migrate "$H" H 0
+deploy "$H"
+[[ $status -ne 0 ]] || fail "первая выкладка неответившего приложения прошла"
+grep -q "Откатываться не на что" <<< "$out" || fail "нет сообщения, что откатывать не на что"
+[[ ! -f "$app/image.env" ]] || fail "сбой первой выкладки оставил image.env с битым SHA"
+ok "сбой первой выкладки: image.env удалён, битого SHA не осталось"
+deploy "$E"
+[[ $status -eq 0 ]] || fail "следующая выкладка после сбоя первой упала (код $status)"
+[[ "$(tag_in_file)" == "$E" ]] || fail "в image.env не E"
+[[ "$(served)" == "ok E" ]] || fail "после сбоя первой отвечает не E: $(served)"
+ok "следующая выкладка поднимает приложение с чистого image.env"
 
 out=""
 echo "Пройдено проверок: $passed"
