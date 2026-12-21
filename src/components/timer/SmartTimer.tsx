@@ -59,6 +59,13 @@ export default function SmartTimer({
   const lessonSlugRef = useRef(lessonSlug);
   const startTimeRef = useRef<number>(0);
   const rafRef = useRef<number | null>(null);
+  /*
+    #202: указатели, которые сейчас держат таймер. Второе касание в том же
+    охвате — продолжение той же руки, а не новая попытка. Множество чистится
+    по pointerup/pointercancel на окне: отпускание уходит за пределы таймера
+    (#196), и «палец» не должен остаться в нём навсегда.
+  */
+  const pressedRef = useRef<Set<number>>(new Set());
 
   // Колбэки держим в ref — так же, как scramble. Сознательно: положи их в
   // зависимости setState и stopTimer, и при каждом рендере родителя
@@ -181,8 +188,25 @@ export default function SmartTimer({
     };
   }, [arm, setState, startTimer, stopTimer]);
 
+  useEffect(() => {
+    const forget = (event: PointerEvent) => pressedRef.current.delete(event.pointerId);
+    window.addEventListener("pointerup", forget);
+    window.addEventListener("pointercancel", forget);
+    return () => {
+      window.removeEventListener("pointerup", forget);
+      window.removeEventListener("pointercancel", forget);
+    };
+  }, []);
+
   const handlePointerDown = (event: React.PointerEvent) => {
     event.preventDefault();
+    // #202: второе касание, пока первое ещё на экране, — не начало отдельной
+    // попытки. Иначе остановка двумя пальцами с перекрытием взводит таймер
+    // вторым пальцем, отпускание первого запускает отсчёт, а второе пишет в
+    // базу лишнюю сборку. Реагируем только на первое нажатие в охвате.
+    const first = pressedRef.current.size === 0;
+    pressedRef.current.add(event.pointerId);
+    if (!first) return;
     // STOPPED на нажатии случается только после остановочного клика, чьё
     // отпускание ушло за пределы таймера: до него оно не дошло и таймер не
     // вернулся в покой. Взводим как из IDLE — иначе первый старт, следующий за
@@ -197,6 +221,10 @@ export default function SmartTimer({
 
   const handlePointerUp = (event: React.PointerEvent) => {
     event.preventDefault();
+    // #202: пока в охвате остаётся хоть один указатель, таймер ждёт — старт
+    // и возврат в покой решает отпустить последний.
+    pressedRef.current.delete(event.pointerId);
+    if (pressedRef.current.size > 0) return;
     if (stateRef.current === "READY") {
       startTimer();
     } else if (stateRef.current === "STOPPED") {
