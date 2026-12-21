@@ -118,6 +118,15 @@ describe("saveSolve", () => {
     expect(create).not.toHaveBeenCalled();
   });
 
+  it("сборка короче полумиллисекунды отклоняется, а не пишется нулём (#223)", async () => {
+    // Округление происходило после проверки: 0.1 мс проходила валидацию,
+    // превращалась в 0 мс и навсегда портила «Лучшую» сборку.
+    const result = await saveSolve(0.1, "R U");
+
+    expect(result).toEqual({ success: false, error: "Некорректное время сборки" });
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it("недоступная база даёт размеченную ошибку, а не исключение", async () => {
     create.mockRejectedValue(new Error("connection refused"));
 
@@ -173,6 +182,24 @@ describe("saveSolve: лимиты частоты (#126)", () => {
     }
     // 700 сборок по одной в 5 секунд — меньше часа; пройти должны ровно 600.
     expect(saved).toBe(600);
+  });
+
+  it("исчерпанный часовой лимит не подменяется окном burst (#223)", async () => {
+    const clock = clockAt(1_000_000);
+    for (let i = 0; i < 600; i++) {
+      clock.mockReturnValue(1_000_000 + i * 5_000);
+      expect((await saveSolve(12_345, "R U")).success).toBe(true);
+    }
+
+    // Часовое окно открылось первым вызовом и сгорит через 3 600 000 мс —
+    // просить человека ждать «10 с» вместо этого значит врать ему.
+    clock.mockReturnValue(4_000_000);
+    for (let i = 0; i < 12; i++) {
+      expect(await saveSolve(12_345, "R U")).toEqual({
+        success: false,
+        error: "Слишком часто — попробуйте через 600 с",
+      });
+    }
   });
 
   it("лимит у каждого свой: соседу чужие сборки не мешают", async () => {

@@ -50,16 +50,24 @@ export async function saveSolve(
     return { success: false, error: "Войдите, чтобы сохранять результаты" };
   }
 
-  if (!Number.isFinite(timeMs) || timeMs <= 0 || timeMs > MAX_SOLVE_MS) {
+  // Округляем до проверки: иначе дробное из (0, 0.5) проходит валидацию,
+  // округляется до 0 мс и навсегда портит «Лучшую» сборку (#223).
+  const roundedMs = Math.round(timeMs);
+  if (!Number.isFinite(timeMs) || roundedMs <= 0 || roundedMs > MAX_SOLVE_MS) {
     return { success: false, error: "Некорректное время сборки" };
   }
 
   // Лимиты частоты — по пользователю (#126): без них вошедший человек
   // циклом записал бы миллионы строк в базу на общем сервере.
+  // Оба окна смотрим за один проход: когда часовое исчерпано, отклонённые
+  // вызовы расходуют burst, и на одиннадцатом человек услышал бы «10 с»
+  // вместо реального остатка часа (#223).
+  let retryAfterMs = 0;
   for (const [name, window] of [["burst", SOLVE_BURST], ["hour", SOLVE_HOURLY]] as const) {
     const verdict = rateLimit(`solve:${name}:${userId}`, window);
-    if (!verdict.allowed) return { success: false, error: tooFrequent(verdict.retryAfterMs) };
+    if (!verdict.allowed) retryAfterMs = Math.max(retryAfterMs, verdict.retryAfterMs);
   }
+  if (retryAfterMs > 0) return { success: false, error: tooFrequent(retryAfterMs) };
 
   let id: string;
   try {
@@ -75,7 +83,7 @@ export async function saveSolve(
 
     ({ id } = await prisma.solve.create({
       data: {
-        timeMs: Math.round(timeMs),
+        timeMs: roundedMs,
         scramble: scramble.slice(0, MAX_SCRAMBLE_LENGTH),
         trainingSessionId: userId,
         lessonSlug: solveLessonSlug(lessonSlug),
