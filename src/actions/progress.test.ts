@@ -67,17 +67,37 @@ function fakeDb(initial: Record<string, Row> = {}) {
     store.set(`${userId}|${lessonSlug}`, row);
   });
   const updateMany = jest.fn(async (args: {
-    where: PairWhere & { stepIndex?: { lt: number }; completed?: boolean };
+    where: {
+      userId?: string;
+      lessonSlug?: string;
+      userId_lessonSlug?: { userId: string; lessonSlug: string };
+      stepIndex?: { lt: number };
+      completed?: boolean;
+    };
     data: Partial<Row>;
   }) => {
-    const pair = args.where.userId_lessonSlug;
-    const row = get(pair.userId, pair.lessonSlug);
+    // Претензия настоящего Prisma, воспроизведённая e2e на CI (#206): updateMany
+    // принимает только обычные фильтры, составной ключ пары в where — ошибка
+    // валидации. Псевдобаза обязана это требовать, иначе юнит-тесты добро
+    // пропускают код, который в бою падает.
+    if (args.where.userId_lessonSlug) {
+      throw Object.assign(new Error("Unknown argument `userId_lessonSlug`"), {
+        name: "PrismaClientValidationError",
+      });
+    }
+    const { userId, lessonSlug } = args.where;
+    if (userId === undefined || lessonSlug === undefined) {
+      throw Object.assign(new Error("updateMany requires userId and lessonSlug filters"), {
+        name: "PrismaClientValidationError",
+      });
+    }
+    const row = get(userId, lessonSlug);
     if (!row) return { count: 0 };
     if (args.where.stepIndex && !(row.stepIndex < args.where.stepIndex.lt)) return { count: 0 };
     if (args.where.completed !== undefined && row.completed !== args.where.completed) {
       return { count: 0 };
     }
-    store.set(`${pair.userId}|${pair.lessonSlug}`, { ...row, ...args.data });
+    store.set(`${userId}|${lessonSlug}`, { ...row, ...args.data });
     return { count: 1 };
   });
   // Так перенос писал до #206: одна безусловная запись на урок. Псевдобаза

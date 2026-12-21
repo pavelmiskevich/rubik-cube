@@ -140,8 +140,10 @@ export async function mergeLessonProgress(local: unknown): Promise<MergeLessonPr
       // если её до сих пор нет.
       await prisma.$transaction(async (tx) => {
         for (const [lessonSlug, entry] of writes) {
-          const pair = { userId_lessonSlug: { userId, lessonSlug } };
-          const row = await tx.lessonProgress.findUnique({ where: pair, select: { id: true } });
+          const row = await tx.lessonProgress.findUnique({
+            where: { userId_lessonSlug: { userId, lessonSlug } },
+            select: { id: true },
+          });
           if (!row) {
             // Редкий случай, когда строка появилась между проверкой и create,
             // — откат на уникальности: слияние отдаст ошибку, локальная копия
@@ -149,13 +151,15 @@ export async function mergeLessonProgress(local: unknown): Promise<MergeLessonPr
             await tx.lessonProgress.create({ data: { userId, lessonSlug, ...entry } });
             continue;
           }
+          // updateMany знает только обычные фильтры — составной ключ пары ему
+          // нельзя (ошибка валидации, поймана e2e на CI).
           await tx.lessonProgress.updateMany({
-            where: { ...pair, stepIndex: { lt: entry.stepIndex } },
+            where: { userId, lessonSlug, stepIndex: { lt: entry.stepIndex } },
             data: { stepIndex: entry.stepIndex },
           });
           if (entry.completed) {
             await tx.lessonProgress.updateMany({
-              where: { ...pair, completed: false },
+              where: { userId, lessonSlug, completed: false },
               data: { completed: true },
             });
           }
