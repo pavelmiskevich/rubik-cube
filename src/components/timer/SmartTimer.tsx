@@ -156,7 +156,12 @@ export default function SmartTimer({
       if (event.code === "Space") event.preventDefault();
       if (event.repeat) return;
 
-      if (stateRef.current === "IDLE" && event.code === "Space") {
+      // Пробел с модификатором — системный шорткат (Cmd/Alt+Space), а не
+      // намерение стартовать: взведённый таймер зависал на зелёных 0.00 (#222).
+      const plainSpace =
+        event.code === "Space" && !event.ctrlKey && !event.altKey && !event.metaKey;
+
+      if (stateRef.current === "IDLE" && plainSpace) {
         arm();
       } else if (stateRef.current === "RUNNING") {
         stopTimer();
@@ -171,18 +176,51 @@ export default function SmartTimer({
       }
     };
 
+    // Тап где угодно в окне останавливает бег: на телефоне контейнер —
+    // середина экрана, а подсказка обещает «любая кнопка/тап» (#222). Тап
+    // внутри контейнера сначала гасит контейнерный обработчик, до сюда
+    // состояние доходит уже STOPPED — двойного замера нет.
+    const handleWindowPointerDown = () => {
+      if (stateRef.current === "RUNNING") stopTimer();
+    };
+
+    // Переключение окна при удержании пробела: отпускание до страницы не
+    // дойдёт, READY разоружаем сразу при потере фокуса (#222).
+    const handleWindowBlur = () => {
+      if (stateRef.current === "READY") setState("IDLE");
+    };
+
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("keyup", handleKeyUp);
+    window.addEventListener("pointerdown", handleWindowPointerDown);
+    window.addEventListener("blur", handleWindowBlur);
 
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("keyup", handleKeyUp);
+      window.removeEventListener("pointerdown", handleWindowPointerDown);
+      window.removeEventListener("blur", handleWindowBlur);
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
     };
   }, [arm, setState, startTimer, stopTimer]);
 
+  const disarm = () => {
+    if (stateRef.current === "READY") {
+      setState("IDLE");
+      updateDisplay(0);
+    }
+  };
+
   const handlePointerDown = (event: React.PointerEvent) => {
     event.preventDefault();
+    // Правый клик не взводит таймер: контекстное меню съедает pointerup,
+    // и человек остаётся на зелёных 0.00 (#222). Бег остановит — подсказка
+    // обещает «любая кнопка». В браузере button — число всегда; typeof
+    // бережёт подменённые события тестов, где кнопки нет вовсе.
+    if (typeof event.button === "number" && event.button !== 0) {
+      if (stateRef.current === "RUNNING") stopTimer();
+      return;
+    }
     // STOPPED на нажатии случается только после остановочного клика, чьё
     // отпускание ушло за пределы таймера: до него оно не дошло и таймер не
     // вернулся в покой. Взводим как из IDLE — иначе первый старт, следующий за
@@ -207,10 +245,13 @@ export default function SmartTimer({
   // Sliding off the timer is not a release: starting a solve the user never
   // committed to would cost them the attempt, so an armed timer just disarms.
   const handlePointerLeave = () => {
-    if (stateRef.current === "READY") {
-      setState("IDLE");
-      updateDisplay(0);
-    }
+    disarm();
+  };
+
+  // Системный жест или уведомление отнимают палец у страницы: отпускания не
+  // будет никогда, и READY разоружается так же, как при съезде (#222).
+  const handlePointerCancel = () => {
+    disarm();
   };
 
   let colorClass = "text-text";
@@ -225,6 +266,7 @@ export default function SmartTimer({
       onPointerDown={handlePointerDown}
       onPointerUp={handlePointerUp}
       onPointerLeave={handlePointerLeave}
+      onPointerCancel={handlePointerCancel}
     >
       <div
         ref={timeDisplayRef}
