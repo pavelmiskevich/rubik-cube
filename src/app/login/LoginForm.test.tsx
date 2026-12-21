@@ -16,7 +16,7 @@
 */
 
 import { Component, type ReactNode } from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 /*
@@ -91,8 +91,12 @@ describe("LoginForm: действие входа не ответило (#137)", 
     render(<LoginForm google={false} />);
     await fillAndSubmit();
 
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(NETWORK_ERROR));
-    expect(screen.getByRole("button", { name: "Войти", disabled: false })).toBeTruthy();
+    // Кнопка гаснет по useFormStatus и возвращается на коммите позже алерта —
+    // оба ожидания в одном waitFor, иначе между ними гоночная щель.
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toBe(NETWORK_ERROR);
+      expect(screen.getByRole("button", { name: "Войти", disabled: false })).toBeTruthy();
+    });
   });
 
   it("служебное перенаправление после входа — не ошибка", async () => {
@@ -120,5 +124,54 @@ describe("LoginForm: действие входа не ответило (#137)", 
     } finally {
       logged.mockRestore();
     }
+  });
+});
+
+/*
+  #203: пока ответ не пришёл, форма обязана показывать загрузку и допускать
+  ровно одну отправку. Загрузка, включаемая внутри самого действия, при
+  задержанном ответе не успевает дойти до кнопки: второй клик или Enter шлют
+  повторный вход и расходуют лимитную попытку.
+*/
+describe("LoginForm: отправка пока ждёт ответ (#203)", () => {
+  beforeEach(() => loginUser.mockReset());
+
+  it("ответ задержан — загрузка и одна отправка; после отказа доступна новая", async () => {
+    let answer: (value?: { error?: string }) => void = () => {};
+    loginUser.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    const user = userEvent.setup();
+    const { container } = render(<LoginForm google={false} />);
+    await user.type(screen.getByLabelText("Электронная почта"), "a@b.by");
+    await user.type(screen.getByLabelText("Пароль"), "secret123");
+    await user.click(screen.getByRole("button", { name: "Войти" }));
+
+    expect(loginUser).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Загрузка...", disabled: true })).toBeTruthy();
+
+    // Повторный щелчок и Enter (он зовёт requestSubmit) во время ожидания
+    // обязаны игнорироваться до ответа, а загрузка — не сниматься.
+    await user.click(screen.getByRole("button", { name: "Загрузка..." }));
+    act(() => container.querySelector("form")!.requestSubmit());
+    expect(loginUser).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Загрузка...", disabled: true })).toBeTruthy();
+
+    answer({ error: "Неверная почта или пароль" });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Войти", disabled: false })).toBeTruthy(),
+    );
+    expect(screen.getByRole("alert").textContent).toBe("Неверная почта или пароль");
+
+    // Отказ — не тупик: следующая отправка уходит. Завершившееся действие
+    // формы React по штату очищает поля, поэтому пользователь вводит их
+    // заново — как в браузере; change вместо type, чтобы сброс не
+    // разъезжался с трекингом значений в jsdom.
+    fireEvent.change(screen.getByLabelText("Электронная почта"), { target: { value: "a@b.by" } });
+    fireEvent.change(screen.getByLabelText("Пароль"), { target: { value: "secret123" } });
+    await user.click(screen.getByRole("button", { name: "Войти" }));
+    expect(loginUser).toHaveBeenCalledTimes(2);
+    answer();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Войти", disabled: false })).toBeTruthy(),
+    );
   });
 });
