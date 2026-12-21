@@ -318,6 +318,85 @@ describe("authorize: лимит неудач", () => {
   });
 });
 
+describe("authorize: параллельная волна (#214)", () => {
+  /*
+    Волна идёт на незавершённый bcrypt: все 20 запросов доходят до лимита
+    почти одновременно, как при подборе. Резерв попытки обязан случиться
+    синхронно — иначе все 20 увидят пустой счётчик и все 20 пойдут в базу
+    и в тяжёлое хеширование.
+  */
+  const wave = (n: number) =>
+    Promise.allSettled(
+      Array.from({ length: n }, () =>
+        authorize({ email: "ivan@example.com", password: "wrong-pass" })
+      )
+    );
+
+  it("20 параллельных неверных попыток — до базы и bcrypt доходит не больше пяти", async () => {
+    findUnique.mockResolvedValue(storedUser);
+    const settle: Array<(valid: boolean) => void> = [];
+    compare.mockImplementation(
+      () => new Promise<boolean>((resolve) => settle.push(resolve))
+    );
+
+    const results = wave(20);
+    await new Promise(setImmediate);
+
+    expect(findUnique).toHaveBeenCalledTimes(5);
+    expect(compare).toHaveBeenCalledTimes(5);
+
+    settle.forEach((done) => done(false));
+    const settled = await results;
+    const rejected = settled.filter((r) => r.status === "rejected");
+    expect(rejected).toHaveLength(15);
+    rejected.forEach((r) =>
+      expect((r as PromiseRejectedResult).reason).toMatchObject({ code: "rate_limited" })
+    );
+  });
+
+  it("после волны лимит исчерпан: новая попытка отсекается без базы и bcrypt", async () => {
+    findUnique.mockResolvedValue(storedUser);
+    const settle: Array<(valid: boolean) => void> = [];
+    compare.mockImplementation(
+      () => new Promise<boolean>((resolve) => settle.push(resolve))
+    );
+
+    const results = wave(20);
+    await new Promise(setImmediate);
+    settle.forEach((done) => done(false));
+    await results;
+
+    findUnique.mockClear();
+    compare.mockClear();
+    await expect(authorize({ email: "ivan@example.com", password: "wrong-pass" })).rejects.toMatchObject({
+      code: "rate_limited",
+    });
+    expect(findUnique).not.toHaveBeenCalled();
+    expect(compare).not.toHaveBeenCalled();
+  });
+
+  it("отклонённая волной попытка не оставляет резерва: после разблокировки вход проходит", async () => {
+    findUnique.mockResolvedValue(storedUser);
+    const settle: Array<(valid: boolean) => void> = [];
+    compare.mockImplementation(
+      () => new Promise<boolean>((resolve) => settle.push(resolve))
+    );
+
+    const results = wave(20);
+    await new Promise(setImmediate);
+    settle.forEach((done) => done(false));
+    await results;
+
+    // Сброс пары верным паролем невозможен (пара заблокирована), поэтому
+    // проверяем другой адрес того же пользователя: резервы волны сняты.
+    fromIp("198.51.100.214");
+    compare.mockResolvedValue(true);
+    await expect(authorize({ email: "ivan@example.com", password: "secret1" })).resolves.toMatchObject({
+      id: "user-1",
+    });
+  });
+});
+
 describe("колбэки сессии", () => {
   it("jwt кладёт id пользователя в sub при входе и не трогает токен потом", async () => {
     const jwt = captured!.callbacks!.jwt! as unknown as (args: object) => Promise<object>;

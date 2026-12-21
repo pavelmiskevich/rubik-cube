@@ -74,6 +74,17 @@ export function checkLimit(key: string, { limit }: { limit: number }): RateLimit
   return { allowed: false, retryAfterMs: bucket.expiresAt - now };
 }
 
+/**
+ * Failures counted against `key` in its current window (0 once it expires).
+ * Needed where a budget is shared with something the limit map does not
+ * count — e.g. login attempts still in flight (#214).
+ */
+export function failureCount(key: string): number {
+  const bucket = buckets.get(key);
+  if (!bucket || bucket.expiresAt <= Date.now()) return 0;
+  return bucket.count;
+}
+
 /** Count one failure against `key`; the window opens with the first one. */
 export function recordFailure(key: string, { windowMs }: { windowMs: number }): void {
   const now = Date.now();
