@@ -241,8 +241,36 @@ describe("SmartTimer: сохранение", () => {
     await flush();
 
     expect(saveSolveMock).toHaveBeenCalledTimes(1);
-    expect(saveSolveMock).toHaveBeenCalledWith(9876, "R U R' U'", "pairs");
+    // 9f1: записанный результат — усечённый до сотых (9.87), а не округлённый.
+    expect(saveSolveMock).toHaveBeenCalledWith(9_870, "R U R' U'", "pairs");
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("экран, история и средние видят одно время: 10 009,8 мс — это 10.00 (#179)", async () => {
+    // Math.round отдавал в историю 10_010, пока экран всё ещё показывал 10.00.
+    const user = userEvent.setup();
+    const onSolve = jest.fn();
+    render(<SmartTimer onSolve={onSolve} />);
+
+    await solveWithSpace(user, 10_009.8);
+    await flush();
+
+    expect(shown()).toBe("10.00");
+    expect(onSolve.mock.calls).toEqual([[10_000, 1]]);
+    expect(saveSolveMock).toHaveBeenCalledWith(10_000, "", undefined);
+  });
+
+  it("сборка от десяти минут записывается в секундах (9f2)", async () => {
+    const user = userEvent.setup();
+    const onSolve = jest.fn();
+    render(<SmartTimer onSolve={onSolve} />);
+
+    await solveWithSpace(user, 612_345.9);
+    await flush();
+
+    expect(shown()).toBe("10:12");
+    expect(onSolve.mock.calls).toEqual([[612_000, 1]]);
+    expect(saveSolveMock).toHaveBeenCalledWith(612_000, "", undefined);
   });
 
   it("сообщает идентификатор записанной сборки вместе с номером её замера (#122)", async () => {

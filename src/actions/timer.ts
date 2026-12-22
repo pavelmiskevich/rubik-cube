@@ -12,6 +12,7 @@ import {
   maxSolvesPerUser,
   tooFrequent,
 } from "@/lib/saveLimits";
+import { recordedTimeMs } from "@/lib/statistics";
 
 const DEFAULT_SESSION_NAME = "Main 3x3";
 
@@ -54,6 +55,13 @@ export async function saveSolve(
     return { success: false, error: "Некорректное время сборки" };
   }
 
+  // WCA 9f1/9f2: в базу ложится записанный результат — усечённый до точности.
+  // Короче сотой — случайное касание, а не результат.
+  const recorded = recordedTimeMs(timeMs);
+  if (recorded <= 0) {
+    return { success: false, error: "Некорректное время сборки" };
+  }
+
   // Лимиты частоты — по пользователю (#126): без них вошедший человек
   // циклом записал бы миллионы строк в базу на общем сервере.
   for (const [name, window] of [["burst", SOLVE_BURST], ["hour", SOLVE_HOURLY]] as const) {
@@ -75,7 +83,7 @@ export async function saveSolve(
 
     ({ id } = await prisma.solve.create({
       data: {
-        timeMs: Math.round(timeMs),
+        timeMs: recorded,
         scramble: scramble.slice(0, MAX_SCRAMBLE_LENGTH),
         trainingSessionId: userId,
         lessonSlug: solveLessonSlug(lessonSlug),

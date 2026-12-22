@@ -71,7 +71,8 @@ describe("saveSolve", () => {
 
     expect(result).toEqual({ success: true, id: "solve-1" });
     expect(written()).toEqual({
-      timeMs: 12_345,
+      // 9f1: 12.345 усекается до сотых — 12.34.
+      timeMs: 12_340,
       scramble: "R U",
       trainingSessionId: "user-1",
       lessonSlug: null,
@@ -83,11 +84,26 @@ describe("saveSolve", () => {
 
     expect(result).toEqual({ success: true, id: "solve-1" });
     expect(written()).toEqual({
-      timeMs: 12_345,
+      // 9f1: в базе записанный результат — усечённый до сотых, а не округлённый.
+      timeMs: 12_340,
       scramble: "R U F",
       trainingSessionId: "user-1",
       lessonSlug: practised.slug,
     });
+  });
+
+  it("пишет время, усечённое до своей точности, а не округлённое (9f1/9f2, #179)", async () => {
+    await saveSolve(10_009.8, "R U");
+    expect(written().timeMs).toBe(10_000);
+    await saveSolve(600_050, "R U");
+    expect(written().timeMs).toBe(600_000);
+  });
+
+  it("короче сотой — случайное касание, а не результат", async () => {
+    const result = await saveSolve(4.5, "R U");
+
+    expect(result.success).toBe(false);
+    expect(create).not.toHaveBeenCalled();
   });
 
   it("несуществующий урок не ломает сохранение и в базу не пишется", async () => {
