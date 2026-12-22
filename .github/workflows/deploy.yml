@@ -76,10 +76,38 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
+  # Ворота проверяют тот же артефакт, что публикуется (#144): production-сборка
+  # (standalone, как в образе) и сквозной набор на настоящем Postgres — по
+  # образцу job `e2e` в ci.yml. Раньше e2e шёл против next dev, а dev-сервер
+  # ведёт себя иначе боевого: дефект боевой сборки проходил ворота в релиз.
   verify:
     needs: release
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Стало дольше: к lint/typecheck/юнитам добавились сборка и набор с базой.
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-alpine
+        # Учётные данные одноразовой базы этого job'а, не секреты.
+        env:
+          POSTGRES_USER: e2e
+          POSTGRES_PASSWORD: e2e
+          POSTGRES_DB: e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U e2e"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://e2e:e2e@localhost:5432/e2e?schema=public
+      # Только для этого прогона: подписывает сессии тестового сервера; ключи
+      # Google — заглушки, чтобы страница входа выглядела как на проде (#124).
+      AUTH_SECRET: e2e-only-not-a-real-secret
+      AUTH_URL: http://localhost:3000
+      AUTH_GOOGLE_ID: ci
+      AUTH_GOOGLE_SECRET: ci
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -105,16 +133,30 @@ jobs:
       - name: Unit tests
         run: npm test
 
-      # Набор без базы (cypress/e2e/*.cy.ts). Секрет — только для этого
-      # прогона: без него вход на next dev отвечает ошибкой конфигурации, и
-      # обход страниц ловит её в консоли браузера.
-      - name: E2E tests
-        env:
-          AUTH_SECRET: e2e-only-not-a-real-secret
-        run: npm run test:e2e
+      - name: Migrate database
+        run: npx prisma migrate deploy
 
       - name: Build
-        run: npm run build
+        # Standalone-сервер не раздаёт статику сам — её кладут рядом, как в
+        # Dockerfile.
+        run: |
+          npm run build
+          cp -r .next/static .next/standalone/.next/
+          cp -r public .next/standalone/
+
+      # Оба набора: без базы (cypress/e2e/*.cy.ts) и с базой (cypress/e2e/db/) —
+      # против standalone-сервера, собранного из того же коммита, что уйдёт
+      # в образе publish.
+      - name: E2E tests
+        run: npm run test:e2e:ci
+
+      - name: Upload screenshots
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cypress-screenshots-verify
+          path: cypress/screenshots
+          if-no-files-found: ignore
 
   # Образы собираются здесь, а не на сервере: next build берёт 1,5–2 ГБ памяти,
   # а сервер общий, и сборка на нём рискует задеть соседние проекты.
