@@ -36,6 +36,21 @@ jobs:
       - name: Deploy script test
         run: bash deploy/test/deploy.test.sh
 
+      # Боевой compose-шаблон на сервер из репозитория не подтягивается, и
+      # ошибка в нём всплыла бы только при ручной переноске (#146). config
+      # только разбирает файл и раскрывает переменные — образы не дёргаются,
+      # потому переменные здесь заглушки, а не секреты.
+      - name: Compose template check
+        env:
+          IMAGE_TAG: deadbeef
+          DATABASE_URL: postgresql://check:check@db:5432/check?schema=public
+          AUTH_URL: https://example.invalid
+          AUTH_SECRET: compose-config-not-a-real-secret
+          POSTGRES_USER: check
+          POSTGRES_PASSWORD: compose-config-not-a-real-secret
+          POSTGRES_DB: check
+        run: docker compose -f deploy/docker-compose.prod.yml config -q
+
       - name: Install age
         run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends age
 
