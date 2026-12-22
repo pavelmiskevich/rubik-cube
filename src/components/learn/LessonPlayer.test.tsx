@@ -35,6 +35,7 @@ interface CubeProps {
   onCube: (cube: RubiksCubeRef | null) => void;
   onMove?: (move: Move) => void;
   onRotateEnd?: () => void;
+  layerTurnEnabled?: boolean;
 }
 
 /** Свойства куба, который сейчас на экране. */
@@ -238,6 +239,20 @@ describe("LessonPlayer: «Посмотреть» и прогресс", () => {
     // Проигрывание кончилось само — кнопка предлагает повтор, а не паузу (#140).
     expect(screen.getByRole("button", { name: "Ещё раз" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Пауза" })).toBeNull();
+  });
+
+  it("просмотр выключает жест по наклейке, «Попробовать» — оставляет (#183)", async () => {
+    // Жест по наклейке в просмотре крутит слой, а указатель алгоритма
+    // считает только ходы из текста: куб и демонстрация расходятся.
+    render(<LessonPlayer lesson={NOTATION} />);
+    await settle();
+    expect(mockMounted.props!.onMove).toBeUndefined();
+    expect(mockMounted.props!.layerTurnEnabled).toBe(false);
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Попробовать" }));
+    await settle();
+    expect(mockMounted.props!.layerTurnEnabled).toBe(true);
   });
 
   it("возвращает к шагу, на котором остановились", async () => {
