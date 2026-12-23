@@ -12,7 +12,7 @@ import Button from "@/components/ui/Button";
 import EmptyState from "@/components/ui/EmptyState";
 
 export const metadata = {
-  title: "Статистика | RubikPlatform",
+  title: "Статистика",
 };
 
 /*

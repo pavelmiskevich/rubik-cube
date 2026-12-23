@@ -3,6 +3,7 @@ import localFont from "next/font/local";
 import "./globals.css";
 import { Providers } from "@/components/Providers";
 import AppShell from "@/components/AppShell";
+import { SITE_DESCRIPTION, SITE_NAME, SITE_TITLE, SITE_URL } from "@/lib/site";
 
 const geistSans = localFont({
   src: "./fonts/GeistVF.woff",
@@ -15,9 +16,27 @@ const geistMono = localFont({
   weight: "100 900",
 });
 
+/*
+  Issue #128: метаданные собраны вокруг одного названия. title.template
+  дописывает «| RubikPlatform» к заголовкам страниц — сами страницы держат
+  только короткое имя. metadataBase нужен, чтобы og:image и канонические
+  ссылки выходили абсолютными.
+*/
 export const metadata: Metadata = {
-  title: "Rubik's Cube Platform",
-  description: "Learn to solve a Rubik's Cube with WCA scrambles, 3D trainers and Ao5/Ao12 stats",
+  metadataBase: new URL(SITE_URL),
+  title: {
+    default: SITE_TITLE,
+    template: `%s | ${SITE_NAME}`,
+  },
+  description: SITE_DESCRIPTION,
+  openGraph: {
+    type: "website",
+    siteName: SITE_NAME,
+    locale: "ru_RU",
+    url: "/",
+    title: SITE_TITLE,
+    description: SITE_DESCRIPTION,
+  },
 };
 
 export default function RootLayout({

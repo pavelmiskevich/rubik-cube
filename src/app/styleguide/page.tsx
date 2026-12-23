@@ -5,9 +5,12 @@ import Card from "@/components/ui/Card";
 import EmptyState from "@/components/ui/EmptyState";
 import Field from "@/components/ui/Field";
 import Stat from "@/components/ui/Stat";
+import { metaNoindex } from "@/lib/site";
 
+/* Служебная развёртка стилей search-краулерам не нужна (#128). */
 export const metadata: Metadata = {
-  title: "Оформление | RubikPlatform",
+  title: "Оформление",
+  ...metaNoindex(),
 };
 
 const SWATCHES = [
