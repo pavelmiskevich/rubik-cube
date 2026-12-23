@@ -22,10 +22,10 @@ interface LastSolveActionsProps {
  * анонима и у незаписанной сборки базы нет — правка сразу локальная, средние
  * пересчитываются так же.
  *
- * Пробел на этом экране — таймер, а не нажатие кнопки: мышь фокуса кнопкам не
- * отдаёт, а отпускание пробела на кнопке гасится (в Firefox нажатие рождается
- * от keyup, и preventDefault таймера на keydown его не остановит). Клавиатурой
- * кнопки нажимаются через Enter.
+ * Пробел на этом экране принадлежит кнопкам, не таймеру (#129): кнопка в
+ * фокусе нажимается пробелом, как и положено, и замер от этого не взводится.
+ * Мышь фокуса кнопкам не отдаёт — чтобы клик по «+2» не отнимал пробел у
+ * таймера: после клика клавиша снова у страницы.
  */
 export default function LastSolveActions({ solve, canSave, dispatch }: LastSolveActionsProps) {
   const [pending, setPending] = useState(false);
@@ -70,9 +70,6 @@ export default function LastSolveActions({ solve, canSave, dispatch }: LastSolve
       className="rounded-card border bg-surface p-4"
       data-testid="last-solve"
       onMouseDown={(event) => event.preventDefault()}
-      onKeyUp={(event) => {
-        if (event.code === "Space") event.preventDefault();
-      }}
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm">
