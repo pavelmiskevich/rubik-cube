@@ -31,6 +31,15 @@ jobs:
           deploy/test/backup.test.sh deploy/test/deploy.test.sh
           deploy/test/backup-snapshot.test.sh deploy/uptime-check
 
+      # Ужесточение прода-эталона (#127): серверный compose из репозитория
+      # не подтягивается, но эталон не должен тихо терять потолки и
+      # привилегии — серверная копия правится руками и проверяется по нему.
+      # PyYAML на раннере есть, но шаг не должен падать, если его уберут.
+      - name: Compose hardening
+        run: |
+          python3 -c 'import yaml' || python3 -m pip install --quiet pyyaml
+          python3 deploy/test/compose-hardening.test.py
+
       # Порядок выкладки, откат и блокировка (#121). Root не нужен: стенд во
       # временном каталоге, а Docker раннеру доступен и так.
       - name: Deploy script test
