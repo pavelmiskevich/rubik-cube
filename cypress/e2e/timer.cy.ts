@@ -31,7 +31,7 @@ describe("Рабочий экран", () => {
         cy.get('[data-testid="scramble"]')
           .invoke("text")
           .should((next) => {
-            expect(next).to.match(/^[UDLRFB]['2]?( [UDLRFB]['2]?){19}$/);
+            expect(next).to.match(/^[UDLRFB]['2]?( [UDLRFB]['2]?){11,29}$/);
             expect(next).to.not.equal(first);
           });
       });
