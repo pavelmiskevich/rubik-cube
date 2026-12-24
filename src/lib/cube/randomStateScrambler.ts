@@ -1,4 +1,6 @@
 import { CORNER_COUNT, CubeState, EDGE_COUNT } from "./state";
+import { formatSequence, invertSequence } from "./moves";
+import { solveShort } from "./shortSolver";
 
 /*
   Честный скрамбл: случайное ПОЛОЖЕНИЕ куба, а не случайная последовательность
@@ -46,4 +48,20 @@ export function randomCubeState(random: () => number): CubeState {
   edgeOrientation[EDGE_COUNT - 1] =
     edgeOrientation.slice(0, EDGE_COUNT - 1).reduce((a, b) => a + b, 0) % 2;
   return { cornerPermutation, cornerOrientation, edgePermutation, edgeOrientation };
+}
+
+/*
+  Зерно `random` воспроизводит положение, а не нотацию скрамбла: поиск
+  `solveShort` ограничен по времени, и на медленной машине то же положение
+  может получить другое — но тоже полное — решение. Положение при этом всегда
+  одно: любое решение, развёрнутое задом наперёд из собранного куба, приводит
+  ровно к тому положению, которое оно решает.
+*/
+export function generateRandomStateScramble(random: () => number = Math.random): string {
+  for (;;) {
+    const solution = solveShort(randomCubeState(random));
+    // Пустое решение — выпал собранный куб: один шанс на 4,3·10¹⁹, но пустая
+    // строка на экране была бы ошибкой, а не скрамблом. Перерисовываем.
+    if (solution.length > 0) return formatSequence(invertSequence(solution));
+  }
 }
