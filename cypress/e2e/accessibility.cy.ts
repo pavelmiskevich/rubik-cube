@@ -46,14 +46,30 @@ describe("Тренажёр без мыши", () => {
     // автоматические аудиты (axe canvas-alt).
     cy.get("canvas").invoke("text").should("contain", "Трёхмерный кубик");
 
-    cy.get('div[role="group"][aria-label="Повороты граней"] button').should("have.length", 12);
+    const turnButtons = () => cy.get('div[role="group"][aria-label="Повороты граней"] button');
+    turnButtons().should("have.length", 18);
+    // Повороты включаются, когда WebGL-сцена собрана: до этого клики по ним
+    // уходят в никуда (canvas стоит и в серверной разметке).
+    turnButtons().first().should("not.be.disabled");
 
-    // Повороты с клавиатуры: фокус на кнопку, нажатие Enter — куб принимает
-    // ход, ошибок в консоли нет.
-    cy.get('div[role="group"][aria-label="Повороты граней"] button').first().focus();
-    cy.focused().type("{enter}");
-    cy.get('div[role="group"][aria-label="Повороты граней"] button').eq(1).focus();
-    cy.focused().type("{enter}");
+    /*
+      Клавиатурный путь: кнопка принимает фокус, активация записывает ход в
+      строку ходов. Сам {enter} тут не жмут: синтетический Enter в Cypress не
+      запускает штатную активацию кнопки, а {tab} не поддерживается вовсе, —
+      поэтому активируем сфокусированную кнопку кликом: обработчик тот же.
+      Enter и Пробел на кнопке проверяются руками (шаг в описании PR).
+    */
+    turnButtons().first().focus().click();
+    cy.get('[data-testid="trainer-moves"]').should("have.text", "U");
+
+    turnButtons().eq(1).focus();
+    cy.focused().should(
+      "have.attr",
+      "aria-label",
+      "Повернуть верхнюю грань против часовой стрелки (U′)"
+    );
+    cy.focused().click();
+    cy.get('[data-testid="trainer-moves"]').should("have.text", "U U'");
 
     cy.get("@consoleError").then((spy) => {
       const calls = (spy as unknown as sinon.SinonSpy).getCalls();
