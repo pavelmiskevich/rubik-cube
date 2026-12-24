@@ -17,19 +17,61 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import TimerWorkspace from "./TimerWorkspace";
 import { deleteSolve, saveSolve, setSolvePenalty } from "@/actions/timer";
-import { generateScramble } from "@/lib/scrambler";
+import * as useScrambleModule from "./useScramble";
 
 jest.mock("@/actions/timer", () => ({
   saveSolve: jest.fn(),
   setSolvePenalty: jest.fn(),
   deleteSolve: jest.fn(),
 }));
-jest.mock("@/lib/scrambler", () => ({ generateScramble: jest.fn() }));
+
+/*
+  Хук скрамблов подменён: фоновый поток под Jest не грузится (import.meta),
+  как в SolveWorkspace.test.tsx. Поведение — как у настоящего: «скрамбл-N»
+  при монтировании, +1 на смену refreshToken и на regenerate(). Счётчик
+  выдач и режим ожидания (pending — скрамбла ещё нет) фабрика держит у себя
+  и отдаёт тестам через сервисные поля.
+*/
+jest.mock("./useScramble", () => {
+  const React = jest.requireActual("react");
+  let issued = 0;
+  let mode: "ready" | "pending" = "ready";
+  return {
+    __reset: () => {
+      issued = 0;
+      mode = "ready";
+    },
+    __setMode: (next: "ready" | "pending") => {
+      mode = next;
+    },
+    __issued: () => issued,
+    // Хуки всегда в одном порядке: режим pending меняет только ответ,
+    // а не последовательность хуков.
+    useScramble: (refreshToken: number) => {
+      const [n, setN] = React.useState(() => ++issued);
+      const lastRefresh = React.useRef(refreshToken);
+      React.useEffect(() => {
+        if (lastRefresh.current !== refreshToken) {
+          lastRefresh.current = refreshToken;
+          setN(() => ++issued);
+        }
+      }, [refreshToken]);
+      const regenerate = React.useCallback(() => setN(() => ++issued), []);
+      if (mode === "pending") return { scramble: "", failed: false, regenerate };
+      return { scramble: `скрамбл-${n}`, failed: false, regenerate };
+    },
+  };
+});
+
+const mockScramble = useScrambleModule as unknown as {
+  __reset(): void;
+  __setMode(mode: "ready" | "pending"): void;
+  __issued(): number;
+};
 
 const saveSolveMock = jest.mocked(saveSolve);
 const setSolvePenaltyMock = jest.mocked(setSolvePenalty);
 const deleteSolveMock = jest.mocked(deleteSolve);
-const generateScrambleMock = jest.mocked(generateScramble);
 
 let now = 0;
 
@@ -37,9 +79,7 @@ beforeEach(() => {
   now = 1000;
   jest.spyOn(performance, "now").mockImplementation(() => now);
 
-  let issued = 0;
-  generateScrambleMock.mockReset();
-  generateScrambleMock.mockImplementation(() => `скрамбл-${++issued}`);
+  mockScramble.__reset();
 
   saveSolveMock.mockReset();
   saveSolveMock.mockResolvedValue({ success: true, id: "solve-1" });
@@ -104,7 +144,7 @@ describe("TimerWorkspace: скрамбл и урок на момент сохр�
 
     await solve(user, 5_000);
 
-    expect(generateScrambleMock).toHaveBeenCalledTimes(2);
+    expect(mockScramble.__issued()).toBe(2);
     expect(saveSolveMock).not.toHaveBeenCalled();
   });
 });
@@ -265,5 +305,20 @@ describe("TimerWorkspace: правка последней сборки (#122)", 
     expect(document.activeElement).toBe(document.body);
     await user.keyboard("[Enter]");
     expect(deleteSolveMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("TimerWorkspace: ворота до первого скрамбла", () => {
+  it("без скрамбла таймера нет — взвести замер нечем", () => {
+    mockScramble.__setMode("pending");
+    render(<TimerWorkspace canSave />);
+    expect(screen.queryByTestId("timer")).toBeNull();
+    expect(screen.getByTestId("timer-waiting").textContent).toContain("Таймер включится");
+  });
+
+  it("со скрамблом таймер на месте", () => {
+    render(<TimerWorkspace canSave />);
+    expect(screen.getByTestId("timer")).toBeTruthy();
+    expect(screen.queryByTestId("timer-waiting")).toBeNull();
   });
 });

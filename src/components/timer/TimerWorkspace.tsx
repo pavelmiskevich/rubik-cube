@@ -80,15 +80,24 @@ export default function TimerWorkspace({
     <div className="space-y-8">
       <ScrambleDisplay onChange={setScramble} refreshToken={state.refreshToken} />
 
-      <SmartTimer
-        scramble={scramble}
-        canSave={canSave}
-        lessonSlug={lessonSlug}
-        onStateChange={handleStateChange}
-        onSolve={handleSolve}
-        onSaved={handleSaved}
-        onSaveFailed={handleSaveFailed}
-      />
+      {/* Ворота: обработчик клавиш живёт в SmartTimer, поэтому до первого
+          скрамбла его просто нет — а значит, и замер без скрамбла записан
+          быть не может. Машина состояний таймера не тронута. */}
+      {scramble === "" ? (
+        <p data-testid="timer-waiting" className="text-center text-muted">
+          Таймер включится, как только появится скрамбл
+        </p>
+      ) : (
+        <SmartTimer
+          scramble={scramble}
+          canSave={canSave}
+          lessonSlug={lessonSlug}
+          onStateChange={handleStateChange}
+          onSolve={handleSolve}
+          onSaved={handleSaved}
+          onSaveFailed={handleSaveFailed}
+        />
+      )}
 
       <div data-chrome className="space-y-6">
         {last && (

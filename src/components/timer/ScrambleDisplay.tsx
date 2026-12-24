@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { generateScramble } from "@/lib/scrambler";
+import { useEffect } from "react";
+import { useScramble } from "./useScramble";
 import Button from "@/components/ui/Button";
 
 interface ScrambleDisplayProps {
@@ -15,25 +15,16 @@ export default function ScrambleDisplay({
   onChange,
   refreshToken,
 }: ScrambleDisplayProps) {
-  // The scramble is random, so it cannot be produced during render: the server
-  // and the client would disagree and hydration would fail. It is generated
-  // once the component is mounted on the client instead.
-  const [scramble, setScramble] = useState("");
+  // Скрамбл считает фоновый поток: ни при серверной отрисовке, ни в первый
+  // рендер его нет — иначе клиент разошёлся бы с сервером, а при статической
+  // отрисовке страницы один скрамбл замер бы для всех посетителей.
+  const { scramble, failed, regenerate } = useScramble(refreshToken ?? 0);
 
-  const regenerate = useCallback(() => {
-    const next = generateScramble();
-    setScramble(next);
-    onChange?.(next);
-  }, [onChange]);
-
+  // Родителю отдаётся только настоящий скрамбл: ожидание и текст отказа —
+  // оформление, а не положение, которое человек собирает.
   useEffect(() => {
-    // react-hooks/set-state-in-effect is right in general, but the first
-    // scramble genuinely cannot exist before mount: generating it during
-    // render would either desync hydration or, if the page is prerendered,
-    // freeze one scramble into the static HTML for every visitor.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    regenerate();
-  }, [regenerate, refreshToken]);
+    if (scramble) onChange?.(scramble);
+  }, [scramble, onChange]);
 
   return (
     /* data-chrome: во время замера на экране не остаётся ничего, кроме цифр —
@@ -47,7 +38,7 @@ export default function ScrambleDisplay({
            страницу. */
         className="break-words rounded-card border bg-surface-2 p-4 font-mono text-xl tracking-wider"
       >
-        {scramble || "Генерация..."}
+        {failed ? "Скрамбл не получился — нажмите «Новый скрамбл»" : scramble || "Генерация..."}
       </div>
       <Button
         type="button"
