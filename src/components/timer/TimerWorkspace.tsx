@@ -84,7 +84,10 @@ export default function TimerWorkspace({
           скрамбла его просто нет — а значит, и замер без скрамбла записан
           быть не может. Машина состояний таймера не тронута. */}
       {scramble === "" ? (
-        <p data-testid="timer-waiting" className="text-center text-muted">
+        <p
+          data-testid="timer-waiting"
+          className="flex min-h-[40vh] items-center justify-center text-center text-muted"
+        >
           Таймер включится, как только появится скрамбл
         </p>
       ) : (
