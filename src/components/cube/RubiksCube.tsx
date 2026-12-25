@@ -75,8 +75,12 @@ interface RubiksCubeProps {
 }
 
 export interface RubiksCubeRef {
-  /** Rotates the slice at `index` (-1 | 0 | 1) around `axis`. Resolves when the animation ends. */
-  rotateSlice: (axis: Axis, index: number, direction: number, duration?: number) => Promise<void>;
+  /**
+   * Rotates the slice at `index` (-1 | 0 | 1) around `axis`. Resolves `true`
+   * when the animation ends, `false` when the turn was dropped — the queue
+   * closed on unmount (#226).
+   */
+  rotateSlice: (axis: Axis, index: number, direction: number, duration?: number) => Promise<boolean>;
 }
 
 /**
@@ -212,10 +216,10 @@ const CubeCore = forwardRef<
   }, [queue]);
 
   const rotateSlice = useCallback(
-    (axis: Axis, index: number, direction: number, duration = DEFAULT_DURATION): Promise<void> => {
+    (axis: Axis, index: number, direction: number, duration = DEFAULT_DURATION): Promise<boolean> => {
       // Math.sign() returns 0 for a perfectly axis-aligned drag; animating a
       // zero-degree turn would still re-snap every cubie for no visible change.
-      if (direction === 0) return Promise.resolve();
+      if (direction === 0) return Promise.resolve(true);
 
       return queue.run((finish) => {
         const group = groupRef.current;
@@ -367,10 +371,11 @@ const CubeCore = forwardRef<
 
     // Сообщаем о ходе после того, как поворот доигран: до этого момента куб
     // ещё не в том состоянии, о котором мы рассказываем. null означает средний
-    // срез — про него сказать нечего.
+    // срез — про него сказать нечего. Поворот, снятый закрытием очереди при
+    // размонтировании, — хода не было, молчим (#226).
     const move = moveForSliceTurn(rotation);
-    void rotateSlice(rotation.axis, rotation.index, rotation.direction).then(() => {
-      if (move) onMove?.(move);
+    void rotateSlice(rotation.axis, rotation.index, rotation.direction).then((played) => {
+      if (played && move) onMove?.(move);
     });
     endSliceGesture();
   };
