@@ -14,8 +14,9 @@ type Bucket = { count: number; expiresAt: number };
   One map per process, not per module instance. Next bundles route handlers
   and page server actions into separate layers, each with its own copy of this
   module: a map in module scope gave the login endpoint and the login form two
-  independent counters, doubling an attacker's budget (#101). Unlike the Prisma
-  client, this is kept on globalThis in production too — that is the point.
+  independent counters, doubling an attacker's budget (#101). Kept on
+  globalThis in production too — that is the point; the Prisma client is
+  cached the same way since #215.
 */
 const globalForRateLimit = globalThis as unknown as {
   rateLimitBuckets?: Map<string, Bucket>;
