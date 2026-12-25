@@ -15,7 +15,7 @@
   не поймать.
 */
 
-import { act, renderHook } from "@testing-library/react";
+import { act, render, renderHook } from "@testing-library/react";
 import { useCameraStream } from "./useCameraStream";
 
 /** Поддельная дорожка: видно, остановили ли её, и навешан ли слушатель ended. */
@@ -118,5 +118,75 @@ describe("useCameraStream: уход со страницы при незавер�
 
     expect(result.current.status).toBe("idle");
     expect(result.current.problem).toBeNull();
+  });
+});
+
+/*
+  Микрокадр (#224): виртуальная камера способна отдать кадр 3×3 пикселя.
+  Под середины клеток сетки 3×3 в таком кадре не остаётся ни одного пикселя,
+  цвета становятся undefined и NaN, и распознавание зависает в бесконечном
+  цикле. Такой кадр нельзя даже подносить к холсту.
+*/
+describe("useCameraStream: микрокадр", () => {
+  let camera: ReturnType<typeof useCameraStream> | null = null;
+
+  /** Страница с видео: grab читает размеры кадра из примонтированного элемента. */
+  function Harness() {
+    camera = useCameraStream();
+    return <video ref={camera.videoRef} />;
+  }
+
+  beforeEach(() => {
+    Object.defineProperty(window.HTMLMediaElement.prototype, "play", {
+      value: () => Promise.resolve(),
+      configurable: true,
+    });
+    Object.defineProperty(window.HTMLMediaElement.prototype, "srcObject", {
+      get: () => null,
+      set: () => undefined,
+      configurable: true,
+    });
+    // Без подмены jsdom рисовал бы «Not implemented» и возвращал null —
+    // и старый код доходил бы до getImageData с правдоподобной картинкой.
+    jest.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+      () =>
+        ({
+          imageSmoothingQuality: "high",
+          drawImage: jest.fn(),
+          getImageData: (_x: number, _y: number, width: number, height: number) => ({
+            data: new Uint8ClampedArray(width * height * 4),
+            width,
+            height,
+          }),
+        }) as unknown as CanvasRenderingContext2D
+    );
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it("кадр короче 12 пикселей по короткой стороне не доходит до холста", async () => {
+    const device = controllableDevice();
+    render(<Harness />);
+
+    await act(async () => {
+      void camera!.start();
+    });
+    const stream = fakeStream();
+    await act(async () => {
+      device.grant()(stream.stream);
+    });
+    expect(camera!.status).toBe("live");
+
+    const video = document.querySelector("video");
+    if (!video) throw new Error("видео не появилось в разметке");
+    Object.defineProperty(video, "videoWidth", { value: 4, configurable: true });
+    Object.defineProperty(video, "videoHeight", { value: 4, configurable: true });
+
+    const createElement = jest.spyOn(document, "createElement");
+
+    expect(camera!.grab()).toBeNull();
+    expect(createElement).not.toHaveBeenCalledWith("canvas");
   });
 });
