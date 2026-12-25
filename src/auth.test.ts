@@ -318,6 +318,78 @@ describe("authorize: лимит неудач", () => {
   });
 });
 
+describe("authorize: волна параллельных попыток (#214)", () => {
+  /*
+    Пока попытка проверяет пароль, она ещё не записала неудачу — и вся волна
+    проходит лимит, пока не ответит первая база. База здесь отвечает не сразу
+    (setImmediate — как ~250–400 мс на bcrypt), чтобы волна была настоящей.
+  */
+  beforeEach(() => {
+    findUnique.mockImplementation(async () => {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      return storedUser;
+    });
+  });
+
+  it("двадцать параллельных попыток с неверным паролем: до базы доходит пять", async () => {
+    const wave = Array.from({ length: 20 }, () =>
+      authorize({ email: "ivan@example.com", password: "wrong-pass" })
+    );
+
+    const results = await Promise.allSettled(wave);
+
+    expect(findUnique).toHaveBeenCalledTimes(5);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(5);
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    expect(rejected).toHaveLength(15);
+    for (const attempt of rejected) expect(attempt.reason).toMatchObject({ code: "rate_limited" });
+  });
+
+  it("перебор разных почт с одного адреса: до базы доходит пятьдесят", async () => {
+    fromIp("198.51.100.214");
+    const wave = Array.from({ length: 55 }, (_, i) =>
+      authorize({ email: `user${i}@example.com`, password: "wrong-pass" })
+    );
+
+    const results = await Promise.allSettled(wave);
+
+    expect(findUnique).toHaveBeenCalledTimes(50);
+    expect(results.filter((r) => r.status === "rejected")).toHaveLength(5);
+  });
+
+  it("верный пароль: одновременно не больше пяти проверок и после волны вход свободен", async () => {
+    compare.mockResolvedValue(true);
+    const wave = Array.from({ length: 10 }, () =>
+      authorize({ email: "ivan@example.com", password: "secret1" })
+    );
+
+    const results = await Promise.allSettled(wave);
+
+    // bcrypt стоит того же места в лимите, что и неудача: иначе волна
+    // правильных паролей так же грузила бы поток событий.
+    expect(findUnique).toHaveBeenCalledTimes(5);
+    expect(results.filter((r) => r.status === "rejected")).toHaveLength(5);
+    // успешные попытки не оставляют после себя ни неудач, ни занятых мест
+    await expect(
+      authorize({ email: "ivan@example.com", password: "secret1" })
+    ).resolves.toMatchObject({ id: "user-1" });
+  });
+
+  it("сбой базы освобождает занятые места: лимит не расходуется впустую", async () => {
+    findUnique.mockImplementation(async () => {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      throw new Error("база не отвечает");
+    });
+    const attempt = () => authorize({ email: "ivan@example.com", password: "secret1" });
+    for (let i = 0; i < 5; i++) await expect(attempt()).rejects.toThrow("база не отвечает");
+
+    findUnique.mockResolvedValue(storedUser);
+    compare.mockResolvedValue(true);
+
+    await expect(attempt()).resolves.toMatchObject({ id: "user-1" });
+  });
+});
+
 describe("колбэки сессии", () => {
   it("jwt кладёт id пользователя в sub при входе и не трогает токен потом", async () => {
     const jwt = captured!.callbacks!.jwt! as unknown as (args: object) => Promise<object>;
