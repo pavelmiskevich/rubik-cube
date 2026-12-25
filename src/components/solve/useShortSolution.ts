@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { CubeState } from "@/lib/cube/state";
+import { createShortSolverWorker } from "./shortSolverWorker";
 import {
   ShortSolution,
   ShortSolveRequest,
@@ -38,7 +39,7 @@ export function useShortSolution(state: CubeState | null, active: boolean): Shor
 
     let current = channel.current;
     if (current === null) {
-      const worker = new Worker(new URL("./shortSolver.worker.ts", import.meta.url));
+      const worker = createShortSolverWorker();
       const opened: Channel = { worker, asked: new Map(), answered: new Set(), nextId: 1 };
 
       worker.onmessage = (event: MessageEvent<ShortSolveResponse>) => {
@@ -49,6 +50,9 @@ export function useShortSolution(state: CubeState | null, active: boolean): Shor
         setAnswers((known) => ({ ...known, [askedKey]: toShortSolution(event.data) }));
       };
       // Поток не загрузился или упал: всё, чего ждали, — отказ, а не вечное «ищу».
+      // Мёртвому воркеру больше нельзя верить: он никому не ответит, поэтому
+      // убиваем его и выбрасываем канал — следующий запрос поднимет новый
+      // поток вместо вечного «ищем» (#138).
       worker.onerror = () => {
         const waiting = [...opened.asked.values()];
         opened.asked.clear();
@@ -56,6 +60,8 @@ export function useShortSolution(state: CubeState | null, active: boolean): Shor
           ...known,
           ...Object.fromEntries(waiting.map((waited) => [waited, { kind: "failed" } as const])),
         }));
+        worker.terminate();
+        if (channel.current === opened) channel.current = null;
       };
 
       channel.current = opened;
