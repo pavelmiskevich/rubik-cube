@@ -68,7 +68,13 @@ jobs:
             echo "::error::Тега $TAG нет"
             exit 1
           }
-          if ! git rev-list --first-parent origin/main | grep -qx "$SHA"; then
+          # Сверка через подстановку процесса, а не конвейер: под `pipefail`
+          # шаг-оболочка GitHub (bash --noprofile --norc -eo pipefail)
+          # «git rev-list | grep -qx» находит SHA, grep выходит и закрывает
+          # канал, git ловит SIGPIPE (141) — и валидный релиз отвергается
+          # ложным сообщением. С ростом истории main это случалось бы всё
+          # чаще (#217, проверка — deploy/test/release-line.test.sh).
+          if ! grep -qx "$SHA" <(git rev-list --first-parent origin/main); then
             echo "::error::$TAG ($SHA) не на первой линии истории main"
             exit 1
           fi

@@ -90,4 +90,14 @@ describe("SolveList", () => {
     expect(second.textContent).toContain("11.00");
     expect(second.textContent).toContain("+2");
   });
+
+  it("незаписанная сборка помечена, записанная — нет (#207)", () => {
+    const [saved, lost] = history(2);
+    render(<SolveList solves={[saved, { ...lost, unsaved: true }]} />);
+
+    // Свежие сверху: потерянная — первой строкой и только она помечена.
+    const [first, second] = within(screen.getByTestId("solve-list")).getAllByRole("listitem");
+    expect(first.textContent).toContain("не записана");
+    expect(second.textContent).not.toContain("не записана");
+  });
 });
