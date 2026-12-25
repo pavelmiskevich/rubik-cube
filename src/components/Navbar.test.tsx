@@ -198,3 +198,64 @@ describe("Navbar: вход", () => {
     expect(signOutMock).toHaveBeenCalledTimes(1);
   });
 });
+
+/*
+  Мобильное меню и переходы (#221): closeOnLink висел только на панели,
+  поэтому нажатия на логотип и разделы — они вне панели, но внутри шапки —
+  меню не закрывали, а переходы кнопками «Назад»/«Вперёд» вообще миновали
+  любой обработчик.
+*/
+
+describe("Navbar: переход закрывает мобильное меню (#221)", () => {
+  // Сам переход jsdom не умеет: гасим его, меню проверяем по клику/маршруту.
+  const stayOnPage = (event: Event) => event.preventDefault();
+
+  beforeEach(() => document.addEventListener("click", stayOnPage, true));
+  afterEach(() => document.removeEventListener("click", stayOnPage, true));
+
+  it("нажатие на логотип закрывает раскрытое меню", async () => {
+    const user = userEvent.setup();
+    render(<Navbar />);
+
+    await user.click(menuButton());
+    expect(isOpen()).toBe(true);
+
+    await user.click(screen.getByRole("link", { name: "RubikPlatform" }));
+    expect(isOpen()).toBe(false);
+  });
+
+  it.each(["Учиться", "Таймер", "Тренажёр", "Статистика"])(
+    "нажатие на раздел «%s» закрывает меню",
+    async (label) => {
+      const user = userEvent.setup();
+      render(<Navbar />);
+
+      await user.click(menuButton());
+      await user.click(screen.getByRole("link", { name: label }));
+      expect(isOpen()).toBe(false);
+    }
+  );
+
+  it("смена маршрута кнопками истории закрывает меню", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<Navbar />);
+
+    await user.click(menuButton());
+    expect(isOpen()).toBe(true);
+
+    // Так выглядит «Назад»: компонент перерисовывается с новым путём,
+    // кликов по шапке человек не делал.
+    usePathnameMock.mockReturnValue("/timer");
+    rerender(<Navbar />);
+    expect(isOpen()).toBe(false);
+  });
+
+  it("переключение темы в панели по-прежнему меню не закрывает", async () => {
+    const user = userEvent.setup();
+    render(<Navbar />);
+
+    await user.click(menuButton());
+    await user.click(await screen.findByRole("button", { name: "Тёмная" }));
+    expect(isOpen()).toBe(true);
+  });
+});
