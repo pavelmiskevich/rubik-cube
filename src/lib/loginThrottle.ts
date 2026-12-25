@@ -12,6 +12,11 @@ import { checkLimit, recordFailure, resetLimit } from "@/lib/rate-limit";
 
   Проверка стоит в authorize, а не в форме: адрес входа библиотеки принимает
   запросы и напрямую, мимо формы.
+
+  Проверка неудач ничего не расходует, поэтому волна параллельных запросов
+  проходила лимит целиком, пока первая не получала ответа от базы и bcrypt
+  (#214): попытки в полёте занимают тот же бюджет через резерв —
+  loginTryReserve.
 */
 
 export const LOGIN_WINDOW_MS = 15 * 60 * 1000;
@@ -24,12 +29,52 @@ export const LOGIN_RATE_LIMITED = "rate_limited";
 const accountKey = (ip: string, email: string) => `login:${ip}:${email}`;
 const ipKey = (ip: string) => `login:${ip}`;
 
+/*
+  Попытки в полёте — по тем же ключам, что и неудачи. На globalThis по той же
+  причине, что и счётчики лимита: Next собирает обработчики маршрутов и
+  серверные действия в слои с отдельной копией модуля (#101). Записи живут
+  только время проверки пароля и снимаются в finally, чистить их не от чего.
+*/
+const globalForInFlight = globalThis as unknown as { loginInFlight?: Map<string, number> };
+const inFlight = (globalForInFlight.loginInFlight ??= new Map<string, number>());
+
+const reservedBy = (key: string) => inFlight.get(key) ?? 0;
+
 /** Исчерпан ли лимит неудач для пары или для адреса. Попытку не расходует. */
 export function loginBlocked(ip: string, email: string): boolean {
+  const account = accountKey(ip, email);
+  const ipOnly = ipKey(ip);
   return (
-    !checkLimit(accountKey(ip, email), { limit: LOGIN_FAILURES_PER_ACCOUNT }).allowed ||
-    !checkLimit(ipKey(ip), { limit: LOGIN_FAILURES_PER_IP }).allowed
+    !checkLimit(account, {
+      limit: LOGIN_FAILURES_PER_ACCOUNT,
+      reserved: reservedBy(account),
+    }).allowed ||
+    !checkLimit(ipOnly, { limit: LOGIN_FAILURES_PER_IP, reserved: reservedBy(ipOnly) }).allowed
   );
+}
+
+/**
+ * Проверить лимит и занять в нём место под попытку — всё синхронно, чтобы
+ * между проверкой и резервом не встал другой запрос. Возвращает снятие резерва
+ * (идемпотентное) или null, если лимит исчерпан. Снимать в finally: незанятые
+ * обратно попытки копились бы как ложные неудачи.
+ */
+export function loginTryReserve(ip: string, email: string): (() => void) | null {
+  if (loginBlocked(ip, email)) return null;
+
+  const keys = [accountKey(ip, email), ipKey(ip)];
+  for (const key of keys) inFlight.set(key, reservedBy(key) + 1);
+
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    for (const key of keys) {
+      const left = reservedBy(key) - 1;
+      if (left > 0) inFlight.set(key, left);
+      else inFlight.delete(key);
+    }
+  };
 }
 
 /** Неудача: неверный пароль или неизвестный адрес — считаются одинаково. */

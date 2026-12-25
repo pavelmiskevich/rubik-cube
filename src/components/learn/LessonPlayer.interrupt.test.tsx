@@ -51,18 +51,18 @@ jest.mock("./LessonCube", () => ({
       const cubeNo = ++mockCube.mounts;
       const cube: RubiksCubeRef = {
         rotateSlice: (axis, index, direction, duration = 320) =>
-          new Promise<void>((resolve) => {
+          new Promise<boolean>((resolve) => {
             const turn = { axis, index, direction, cube: cubeNo };
             if (duration <= 1) {
               mockCube.done.push(turn);
-              resolve();
+              resolve(true);
               return;
             }
             mockCube.held.push({
               ...turn,
               finish: () => {
                 mockCube.done.push(turn);
-                resolve();
+                resolve(true);
               },
             });
           }),
