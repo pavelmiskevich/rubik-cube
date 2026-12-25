@@ -55,9 +55,10 @@ jest.mock("./LessonCube", () => ({
         rotateSlice: async () => {
           // Поворот доигрывает не сразу: отдаём управление, как кадр анимации.
           await Promise.resolve();
-          if (!mounted) return;
+          if (!mounted) return false;
           mockMounted.turns += 1;
           propsRef.current.onRotateEnd?.();
+          return true;
         },
       };
       propsRef.current.onCube(cube);
