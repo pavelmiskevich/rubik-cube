@@ -168,6 +168,13 @@ function assertSolvable(state: CubeState): void {
     state.edgeOrientation.length === EDGE_COUNT &&
     state.cornerOrientation.reduce((sum, value) => sum + value, 0) % CORNER_ORIENTATIONS === 0 &&
     state.edgeOrientation.reduce((sum, value) => sum + value, 0) % 2 === 0 &&
+    // Значения вне {0,1,2} и {0,1} — не «странная ориентация», а порченые
+    // данные: поиск по ним читает таблицы за пределами и находит решение там,
+    // где его нет. Кратность сумм выше этого не ловит: заворот 3 сумму не ломает.
+    state.cornerOrientation.every(
+      (value) => Number.isInteger(value) && value >= 0 && value < CORNER_ORIENTATIONS
+    ) &&
+    state.edgeOrientation.every((value) => value === 0 || value === 1) &&
     permutationParity(state.cornerPermutation) === permutationParity(state.edgePermutation);
 
   if (!valid) {

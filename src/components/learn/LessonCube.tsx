@@ -47,16 +47,24 @@ export default function LessonCube({
   onCube,
   onMove,
   onRotateEnd,
+  layerTurnEnabled,
 }: {
   onCube: (cube: RubiksCubeRef | null) => void;
   /** Ход рукой — для режима «Попробовать». */
   onMove?: (move: Move) => void;
   /** Конец любого поворота; обработчик обязан быть стабильным, см. useTrySession. */
   onRotateEnd?: () => void;
+  /** Жест по наклейке: только там, где человек учится крутить сам (#183). */
+  layerTurnEnabled?: boolean;
 }) {
   return (
     <div className="h-[340px] w-full min-w-0 overflow-hidden sm:h-[440px] [&>div]:min-h-0">
-      <RubiksCube ref={onCube} onMove={onMove} onRotateEnd={onRotateEnd} />
+      <RubiksCube
+        ref={onCube}
+        onMove={onMove}
+        onRotateEnd={onRotateEnd}
+        layerTurnEnabled={layerTurnEnabled}
+      />
     </div>
   );
 }

@@ -13,7 +13,7 @@ function heldTurn(log: string[], name: string) {
 }
 
 /** Состояние обещания после того, как отработали все микрозадачи. */
-async function stateOf(promise: Promise<void>): Promise<"settled" | "pending"> {
+async function stateOf(promise: Promise<boolean>): Promise<"settled" | "pending"> {
   let settled = false;
   void promise.then(() => {
     settled = true;
@@ -130,5 +130,40 @@ describe("SliceQueue", () => {
     finish();
 
     expect(log).toEqual(["start b"]);
+  });
+
+  // #226: на незавершённом ходе `onMove` звать нельзя. Очередь отличает
+  // доигранный поворот (true) от снятого закрытием (false), чтобы вызывающая
+  // сторона не сообщала о ходе, которого не было.
+  it("доигранный поворот разрешается true, снятый закрытием — false", async () => {
+    const queue = new SliceQueue();
+    const log: string[] = [];
+    const played = heldTurn(log, "played");
+    const cancelled = heldTurn(log, "cancelled");
+
+    const first = queue.run(played.start);
+    const second = queue.run(cancelled.start);
+    // Первый идёт, второй ждёт своей очереди: ни один ещё не разрешён.
+    expect(await stateOf(first)).toBe("pending");
+    expect(await stateOf(second)).toBe("pending");
+    expect(log).toEqual(["start played"]);
+
+    played.finish();
+    expect(await first).toBe(true);
+    expect(log).toEqual(["start played", "start cancelled"]);
+
+    // Второй пошёл, но не доигран: закрытие снимает его с признаком false.
+    expect(await stateOf(second)).toBe("pending");
+    queue.close();
+    expect(await second).toBe(false);
+    // «Доиграть» уже нельзя: поворот снят, поздний finish ничего не меняет.
+    cancelled.finish();
+    expect(await second).toBe(false);
+  });
+
+  it("закрытая очередь: поворот не начинается и разрешается false", async () => {
+    const queue = new SliceQueue();
+    queue.close();
+    expect(await queue.run(heldTurn([], "late").start)).toBe(false);
   });
 });

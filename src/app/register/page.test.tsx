@@ -131,8 +131,47 @@ describe("Register: отправка пока ждёт ответ (#203)", () =>
     fireEvent.change(screen.getByLabelText("Имя"), { target: { value: "Алина" } });
     fireEvent.change(screen.getByLabelText("Электронная почта"), { target: { value: "a@b.by" } });
     fireEvent.change(screen.getByLabelText("Пароль"), { target: { value: "secret123" } });
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Зарегистрироваться", disabled: false }),
+      ).toBeTruthy(),
+    );
     await user.click(screen.getByRole("button", { name: "Зарегистрироваться" }));
     await waitFor(() => expect(push).toHaveBeenCalledWith("/login?registered=true"));
     expect(registerUser).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("Register: поля после сбоя (#204)", () => {
+  beforeEach(() => {
+    registerUser.mockReset();
+    push.mockClear();
+  });
+
+  it("сбой — имя и почту сохраняем, пароль просим ввести заново, повтор проходит", async () => {
+    registerUser.mockRejectedValue(new TypeError("Failed to fetch"));
+    render(<RegisterPage />);
+    await fillAndSubmit();
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(NETWORK_ERROR));
+
+    // Завершённое действие формы очищает неуправляемые поля. Имя и почта —
+    // управляемые, остаются; пароль — нет, и о его повторном вводе говорим.
+    const name = screen.getByLabelText("Имя") as HTMLInputElement;
+    const email = screen.getByLabelText("Электронная почта") as HTMLInputElement;
+    const password = screen.getByLabelText("Пароль") as HTMLInputElement;
+    expect(name.value).toBe("Алина");
+    expect(email.value).toBe("a@b.by");
+    expect(password.value).toBe("");
+    expect(screen.getByText(/пароль.*заново/i)).toBeTruthy();
+
+    // Вводим только пароль заново — повтор не должен упираться в пустое имя/почту.
+    fireEvent.change(password, { target: { value: "secret123" } });
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Зарегистрироваться", disabled: false }),
+      ).toBeTruthy(),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Зарегистрироваться" }));
+    await waitFor(() => expect(registerUser).toHaveBeenCalledTimes(2));
   });
 });
