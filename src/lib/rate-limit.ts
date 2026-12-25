@@ -65,14 +65,23 @@ export function rateLimit(
   after. A success then costs nothing, and can clear its own counter.
 */
 
-/** Whether `key` has used up `limit` failures in its current window. Spends nothing. */
-export function checkLimit(key: string, { limit }: { limit: number }): RateLimitResult {
+/**
+ * Whether `key` has used up `limit` failures in its current window. Spends
+ * nothing. `reserved` adds attempts already in flight — not failures yet, but
+ * they hold the same budget (#214: a concurrent wave used the limit before the
+ * first failure was known).
+ */
+export function checkLimit(
+  key: string,
+  { limit, reserved = 0 }: { limit: number; reserved?: number }
+): RateLimitResult {
   const now = Date.now();
   const bucket = buckets.get(key);
-  if (!bucket || bucket.expiresAt <= now || bucket.count < limit) {
+  const live = bucket && bucket.expiresAt > now ? bucket : undefined;
+  if ((live ? live.count : 0) + reserved < limit) {
     return { allowed: true, retryAfterMs: 0 };
   }
-  return { allowed: false, retryAfterMs: bucket.expiresAt - now };
+  return { allowed: false, retryAfterMs: live ? live.expiresAt - now : 0 };
 }
 
 /** Count one failure against `key`; the window opens with the first one. */
