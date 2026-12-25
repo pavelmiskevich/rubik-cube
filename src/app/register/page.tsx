@@ -1,12 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { registerUser } from "@/actions/auth";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import Button from "@/components/ui/Button";
 import Card from "@/components/ui/Card";
 import Field from "@/components/ui/Field";
+import SubmitButton from "@/components/ui/SubmitButton";
 import {
   EMAIL_MAX_LENGTH,
   NAME_MAX_LENGTH,
@@ -25,7 +25,12 @@ const NETWORK_ERROR = "Не получилось связаться с сайт�
 
 export default function RegisterPage() {
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  /*
+    #203: ровно одна отправка, пока ответ не получен. Кнопка с useFormStatus
+    гаснет с первого щелчка, но Enter внутри формы и щелчок до перерисовки
+    доходят до действия и здесь: пока ответ в пути, повтор игнорируется.
+  */
+  const inFlightRef = useRef(false);
   /*
     #204: по завершении действия формы React зовёт form.reset() и стирает
     неуправляемые поля — имя и почту приходилось набирать заново. Держим их в
@@ -37,7 +42,8 @@ export default function RegisterPage() {
   const router = useRouter();
 
   async function handleSubmit(formData: FormData) {
-    setLoading(true);
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     setError(null);
     try {
       const res = await registerUser(formData);
@@ -49,7 +55,7 @@ export default function RegisterPage() {
     } catch {
       setError(NETWORK_ERROR);
     } finally {
-      setLoading(false);
+      inFlightRef.current = false;
     }
   }
 
@@ -99,9 +105,7 @@ export default function RegisterPage() {
               Пароль после неудачной попытки введите заново.
             </p>
           )}
-          <Button type="submit" disabled={loading} className="w-full">
-            {loading ? "Загрузка..." : "Зарегистрироваться"}
-          </Button>
+          <SubmitButton label="Зарегистрироваться" className="w-full" />
         </form>
 
         <p className="text-center text-sm text-muted">
