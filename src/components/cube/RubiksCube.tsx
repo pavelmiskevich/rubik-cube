@@ -72,6 +72,14 @@ interface RubiksCubeProps {
    * граней, которую понимает движок.
    */
   onMove?: (move: Move) => void;
+  /**
+   * Жест по наклейке поворачивает слой. По умолчанию включён; в режиме
+   * «Посмотреть» урок выключает его (#183): ручной поворот крутит куб, а
+   * указатель алгоритма считает только ходы из текста — демонстрация и куб
+   * расходятся. Поворот обзора при этом остаётся: событие, не взятое
+   * обработчиком жеста, уходит OrbitControls.
+   */
+  layerTurnEnabled?: boolean;
 }
 
 export interface RubiksCubeRef {
@@ -143,7 +151,7 @@ function useCubeResources() {
 const CubeCore = forwardRef<
   RubiksCubeRef,
   RubiksCubeProps & { setOrbitEnabled: (enabled: boolean) => void }
->(({ onRotateEnd, onMove, setOrbitEnabled }, ref) => {
+>(({ onRotateEnd, onMove, layerTurnEnabled, setOrbitEnabled }, ref) => {
   const groupRef = useRef<THREE.Group>(null);
   const pivotRef = useRef<THREE.Group>(null);
   const cubiesRef = useRef<THREE.Mesh[]>([]);
@@ -318,6 +326,9 @@ const CubeCore = forwardRef<
   }, [endPointerSession]);
 
   const handlePointerDown = (event: ThreeEvent<PointerEvent>) => {
+    // Просмотр: жест по наклейке не начинаем и orbit не глушим — событие
+    // достаётся обзору, куб остаётся таким, каким его ведёт плеер (#183).
+    if (!layerTurnEnabled) return;
     event.stopPropagation();
     if (queue.busy) return;
 
@@ -394,39 +405,42 @@ const CubeCore = forwardRef<
 
 CubeCore.displayName = "CubeCore";
 
-const RubiksCube = forwardRef<RubiksCubeRef, RubiksCubeProps>(({ onRotateEnd, onMove }, ref) => {
-  const [orbitEnabled, setOrbitEnabled] = useState(true);
+const RubiksCube = forwardRef<RubiksCubeRef, RubiksCubeProps>(
+  ({ onRotateEnd, onMove, layerTurnEnabled = true }, ref) => {
+    const [orbitEnabled, setOrbitEnabled] = useState(true);
 
-  return (
-    <div className="w-full h-full min-h-[400px] touch-none">
-      <Canvas
-        camera={{ position: [5, 5, 5], fov: 45 }}
-        gl={{ antialias: true, toneMapping: THREE.ACESFilmicToneMapping }}
-      >
-        <ambientLight intensity={0.5} />
-        <directionalLight position={[10, 10, 10]} intensity={1.2} />
-        <CubeCore
-          ref={ref}
-          onRotateEnd={onRotateEnd}
-          onMove={onMove}
-          setOrbitEnabled={setOrbitEnabled}
-        />
-        {/*
-          Окружение собирается из источников прямо здесь. Пресеты (preset="...")
-          использовать нельзя: drei скачивает для них HDRI с raw.githack.com в
-          рантайме — это внешняя зависимость, которой в спеке нет. С детьми и без
-          preset/files загрузчик не вызывается вовсе.
-        */}
-        <Environment resolution={128}>
-          <Lightformer form="rect" intensity={2} position={[0, 4, 2]} scale={6} />
-          <Lightformer form="rect" intensity={1} position={[-4, 1, 2]} scale={4} />
-        </Environment>
-        <ContactShadows position={[0, -1.7, 0]} opacity={0.45} blur={2.4} far={4} />
-        <OrbitControls enablePan={false} enableZoom enabled={orbitEnabled} />
-      </Canvas>
-    </div>
-  );
-});
+    return (
+      <div className="w-full h-full min-h-[400px] touch-none">
+        <Canvas
+          camera={{ position: [5, 5, 5], fov: 45 }}
+          gl={{ antialias: true, toneMapping: THREE.ACESFilmicToneMapping }}
+        >
+          <ambientLight intensity={0.5} />
+          <directionalLight position={[10, 10, 10]} intensity={1.2} />
+          <CubeCore
+            ref={ref}
+            onRotateEnd={onRotateEnd}
+            onMove={onMove}
+            layerTurnEnabled={layerTurnEnabled}
+            setOrbitEnabled={setOrbitEnabled}
+          />
+          {/*
+            Окружение собирается из источников прямо здесь. Пресеты (preset="...")
+            использовать нельзя: drei скачивает для них HDRI с raw.githack.com в
+            рантайме — это внешняя зависимость, которой в спеке нет. С детьми и без
+            preset/files загрузчик не вызывается вовсе.
+          */}
+          <Environment resolution={128}>
+            <Lightformer form="rect" intensity={2} position={[0, 4, 2]} scale={6} />
+            <Lightformer form="rect" intensity={1} position={[-4, 1, 2]} scale={4} />
+          </Environment>
+          <ContactShadows position={[0, -1.7, 0]} opacity={0.45} blur={2.4} far={4} />
+          <OrbitControls enablePan={false} enableZoom enabled={orbitEnabled} />
+        </Canvas>
+      </div>
+    );
+  }
+);
 
 RubiksCube.displayName = "RubiksCube";
 
