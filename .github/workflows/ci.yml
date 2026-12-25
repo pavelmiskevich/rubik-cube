@@ -69,7 +69,10 @@ jobs:
         run: npm run typecheck:cypress
 
       - name: Unit tests
-        run: npm test
+        # Покрытие считается здесь же, а не вторым прогоном (#133): пороги в
+        # jest.config.js проверяются на том же прогоне, что и тесты, и покрытие
+        # не может упасть незаметно.
+        run: npm run test:coverage
 
       - name: Build
         run: npm run build
