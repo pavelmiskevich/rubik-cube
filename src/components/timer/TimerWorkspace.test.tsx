@@ -322,3 +322,62 @@ describe("TimerWorkspace: ворота до первого скрамбла", ()
     expect(screen.queryByTestId("timer-waiting")).toBeNull();
   });
 });
+
+/*
+  #207: сценарий сохранения между попытками. Ответ первой задержан, вторая
+  уже закончилась — отказ или успех первой приходит при результате второй.
+  Экран обязан показать, какой именно сборке не повезло: сообщением с номером
+  замера и меткой в списке, где по времени видно потерянную строку.
+*/
+describe("TimerWorkspace: потерянная между замерами сборка (#207)", () => {
+  it("задержанный отказ первой остаётся на её строке, когда вторая записана", async () => {
+    let failFirst: (value: { success: false; error: string }) => void = () => {};
+    saveSolveMock
+      .mockImplementationOnce(() => new Promise((resolve) => (failFirst = resolve)))
+      .mockResolvedValueOnce({ success: true, id: "вторая" });
+    const user = userEvent.setup();
+    render(<TimerWorkspace canSave />);
+
+    await solve(user, 5_000); // A — ответ задержан
+    await solve(user, 6_000); // Б — записалась
+
+    await act(async () => failFirst({ success: false, error: "Сервер недоступен" }));
+
+    // Сообщение называет первый замер, а не висящий на экране второй.
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Не записана сборка №1: Сервер недоступен"
+    );
+    // В списке видно, какая запись потеряна: метка только на строке A.
+    const [newest, older] = Array.from(screen.getByTestId("solve-list").children);
+    expect(newest.textContent).toContain("6.00");
+    expect(newest.textContent).not.toContain("не записана");
+    expect(older.textContent).toContain("5.00");
+    expect(older.textContent).toContain("не записана");
+  });
+
+  it("задержанный успех первой не снимает метку со второй и не гасит её отказ", async () => {
+    let answerFirst: (value: { success: true; id: string }) => void = () => {};
+    saveSolveMock
+      .mockImplementationOnce(() => new Promise((resolve) => (answerFirst = resolve)))
+      .mockResolvedValueOnce({ success: false, error: "Сервер недоступен" });
+    const user = userEvent.setup();
+    render(<TimerWorkspace canSave />);
+
+    await solve(user, 5_000); // A — ответ задержан
+    await solve(user, 6_000); // Б — отказ
+    await act(async () => {});
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Не записана сборка №2: Сервер недоступен"
+    );
+
+    await act(async () => answerFirst({ success: true, id: "первая" }));
+
+    // Успех A касается только строки A: ошибка Б и её метка на месте.
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Не записана сборка №2: Сервер недоступен"
+    );
+    const [newest, older] = Array.from(screen.getByTestId("solve-list").children);
+    expect(newest.textContent).toContain("не записана");
+    expect(older.textContent).not.toContain("не записана");
+  });
+});

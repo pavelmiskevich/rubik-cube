@@ -41,6 +41,98 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
+type Row = { stepIndex: number; completed: boolean };
+type PairWhere = { userId_lessonSlug: { userId: string; lessonSlug: string } };
+
+/*
+  Псевдобаза: строки по паре «пользователь + урок», а транзакция исполняет
+  операции с семантикой SQL — updateMany задевает строку, только когда та
+  проходит по where, create на занятой паре бьётся об уникальность. Гонка
+  между чтением и записью видна здесь по числам, а не по форме операций.
+*/
+function fakeDb(initial: Record<string, Row> = {}) {
+  const store = new Map(Object.entries(initial));
+  const get = (userId: string, lessonSlug: string) => store.get(`${userId}|${lessonSlug}`);
+
+  const findUnique = jest.fn(async (args: { where: PairWhere }) =>
+    get(args.where.userId_lessonSlug.userId, args.where.userId_lessonSlug.lessonSlug)
+      ? { id: "row-1" }
+      : null
+  );
+  const create = jest.fn(async (args: { data: { userId: string; lessonSlug: string } & Row }) => {
+    const { userId, lessonSlug, ...row } = args.data;
+    if (get(userId, lessonSlug)) {
+      throw Object.assign(new Error("Unique constraint failed"), { code: "P2002" });
+    }
+    store.set(`${userId}|${lessonSlug}`, row);
+  });
+  const updateMany = jest.fn(async (args: {
+    where: {
+      userId?: string;
+      lessonSlug?: string;
+      userId_lessonSlug?: { userId: string; lessonSlug: string };
+      stepIndex?: { lt: number };
+      completed?: boolean;
+    };
+    data: Partial<Row>;
+  }) => {
+    // Претензия настоящего Prisma, воспроизведённая e2e на CI (#206): updateMany
+    // принимает только обычные фильтры, составной ключ пары в where — ошибка
+    // валидации. Псевдобаза обязана это требовать, иначе юнит-тесты добро
+    // пропускают код, который в бою падает.
+    if (args.where.userId_lessonSlug) {
+      throw Object.assign(new Error("Unknown argument `userId_lessonSlug`"), {
+        name: "PrismaClientValidationError",
+      });
+    }
+    const { userId, lessonSlug } = args.where;
+    if (userId === undefined || lessonSlug === undefined) {
+      throw Object.assign(new Error("updateMany requires userId and lessonSlug filters"), {
+        name: "PrismaClientValidationError",
+      });
+    }
+    const row = get(userId, lessonSlug);
+    if (!row) return { count: 0 };
+    if (args.where.stepIndex && !(row.stepIndex < args.where.stepIndex.lt)) return { count: 0 };
+    if (args.where.completed !== undefined && row.completed !== args.where.completed) {
+      return { count: 0 };
+    }
+    store.set(`${userId}|${lessonSlug}`, { ...row, ...args.data });
+    return { count: 1 };
+  });
+  // Так перенос писал до #206: одна безусловная запись на урок. Псевдобаза
+  // понимает и массив старых операций — тесты на гонку краснеют данными, а
+  // не формой вызовов, и зеленеют на условных записях.
+  const upsert = jest.fn(async (args: {
+    where: PairWhere;
+    create: { userId: string; lessonSlug: string } & Row;
+    update: Partial<Row>;
+  }) => {
+    const pair = args.where.userId_lessonSlug;
+    const existing = get(pair.userId, pair.lessonSlug);
+    store.set(
+      `${pair.userId}|${pair.lessonSlug}`,
+      existing
+        ? { ...existing, ...args.update }
+        : { stepIndex: args.create.stepIndex, completed: args.create.completed }
+    );
+  });
+
+  // Новый код передаёт колбэк интерактивной транзакции, код до #206 — массив
+  // операций upsert'ов; исполняем обе формы.
+  async function run(arg: unknown) {
+    if (typeof arg === "function") {
+      return (arg as (client: unknown) => unknown)({ lessonProgress: { findUnique, create, updateMany, upsert } });
+    }
+    for (const op of (arg as { upsert: Parameters<typeof upsert>[0] }[]) ?? []) {
+      await upsert(op.upsert);
+    }
+    return arg;
+  }
+
+  return { store, findUnique, create, updateMany, upsert, run };
+}
+
 describe("saveLessonProgress", () => {
   it("без входа ничего не пишет", async () => {
     auth.mockResolvedValue(null);
@@ -142,16 +234,20 @@ describe("getLessonProgressForUser", () => {
 describe("mergeLessonProgress — прогресс анонима в аккаунт при входе", () => {
   const other = LESSONS[1];
 
-  /** Каждый upsert в транзакции узнаётся по своим аргументам. */
+  /** Аккаунт user-1 с такими строками; чтение переноса видит те же строки. */
   function signedIn(rows: { lessonSlug: string; stepIndex: number; completed: boolean }[]) {
     auth.mockResolvedValue({ user: { id: "user-1" } });
     findMany.mockResolvedValue(rows);
+    // Массив старых операций (перенос до #206) должен быть узнаваем псевдобазой.
     upsert.mockImplementation((args: unknown) => ({ upsert: args }));
-    transaction.mockImplementation(async (ops: unknown[]) => ops);
+    const db = fakeDb(
+      Object.fromEntries(
+        rows.map((r) => [`user-1|${r.lessonSlug}`, { stepIndex: r.stepIndex, completed: r.completed }])
+      )
+    );
+    transaction.mockImplementation((arg: unknown) => db.run(arg));
+    return db;
   }
-
-  const written = () =>
-    (transaction.mock.calls[0]?.[0] ?? []).map((op: { upsert: unknown }) => op.upsert);
 
   it("без входа ничего не читает и не пишет", async () => {
     auth.mockResolvedValue(null);
@@ -164,7 +260,7 @@ describe("mergeLessonProgress — прогресс анонима в аккау�
   });
 
   it("пустой базе достаётся всё, что прошёл аноним, от имени текущей сессии", async () => {
-    signedIn([]);
+    const db = signedIn([]);
 
     const result = await mergeLessonProgress({
       [lesson.slug]: { stepIndex: 1, completed: false },
@@ -173,46 +269,39 @@ describe("mergeLessonProgress — прогресс анонима в аккау�
 
     expect(result).toEqual({ success: true, written: 2 });
     expect(findMany.mock.calls[0][0].where.userId).toBe("user-1");
-    expect(written()).toEqual([
-      {
-        where: { userId_lessonSlug: { userId: "user-1", lessonSlug: lesson.slug } },
-        create: { userId: "user-1", lessonSlug: lesson.slug, stepIndex: 1, completed: false },
-        update: { stepIndex: 1 },
-      },
-      {
-        where: { userId_lessonSlug: { userId: "user-1", lessonSlug: other.slug } },
-        create: { userId: "user-1", lessonSlug: other.slug, stepIndex: 0, completed: true },
-        update: { stepIndex: 0, completed: true },
-      },
-    ]);
+    expect(db.store.get(`user-1|${lesson.slug}`)).toEqual({ stepIndex: 1, completed: false });
+    expect(db.store.get(`user-1|${other.slug}`)).toEqual({ stepIndex: 0, completed: true });
   });
 
   it("аккаунт, где урок пройден дальше, назад не откатывается", async () => {
-    signedIn([{ lessonSlug: lesson.slug, stepIndex: 3, completed: true }]);
+    const db = signedIn([{ lessonSlug: lesson.slug, stepIndex: 3, completed: true }]);
 
     const result = await mergeLessonProgress({ [lesson.slug]: { stepIndex: 1, completed: false } });
 
     expect(result).toEqual({ success: true, written: 0 });
     expect(transaction).not.toHaveBeenCalled();
-    expect(upsert).not.toHaveBeenCalled();
+    expect(db.store.get(`user-1|${lesson.slug}`)).toEqual({ stepIndex: 3, completed: true });
   });
 
   it("пишет слитую запись: больший шаг из базы и отметку анонима", async () => {
-    signedIn([{ lessonSlug: lesson.slug, stepIndex: 3, completed: false }]);
+    const db = signedIn([{ lessonSlug: lesson.slug, stepIndex: 3, completed: false }]);
 
     await mergeLessonProgress({ [lesson.slug]: { stepIndex: 1, completed: true } });
 
-    expect(written()).toEqual([
-      expect.objectContaining({ update: { stepIndex: 3, completed: true } }),
-    ]);
+    expect(db.store.get(`user-1|${lesson.slug}`)).toEqual({ stepIndex: 3, completed: true });
+    expect(db.create).not.toHaveBeenCalled();
   });
 
-  it("незавершённая запись в update не несёт поля completed — снять отметку нечем", async () => {
-    signedIn([{ lessonSlug: lesson.slug, stepIndex: 0, completed: false }]);
+  it("незавершённая запись не несёт поля completed — снять отметку нечем", async () => {
+    const db = signedIn([{ lessonSlug: lesson.slug, stepIndex: 0, completed: false }]);
 
     await mergeLessonProgress({ [lesson.slug]: { stepIndex: 2, completed: false } });
 
-    expect(written()[0].update).toEqual({ stepIndex: 2 });
+    expect(db.store.get(`user-1|${lesson.slug}`)).toEqual({ stepIndex: 2, completed: false });
+    // completed: false не встречается ни в одной записи: способа снять отметку нет.
+    for (const [args] of db.updateMany.mock.calls) {
+      expect(args.data).not.toHaveProperty("completed", false);
+    }
   });
 
   it("мусор и неизвестные уроки отбрасываются, база не трогается", async () => {
@@ -227,11 +316,11 @@ describe("mergeLessonProgress — прогресс анонима в аккау�
   });
 
   it("шаг за пределами урока прижимается к последнему", async () => {
-    signedIn([]);
+    const db = signedIn([]);
 
     await mergeLessonProgress({ [lesson.slug]: { stepIndex: 999, completed: false } });
 
-    expect(written()[0].create.stepIndex).toBe(lastStep);
+    expect(db.store.get(`user-1|${lesson.slug}`)).toEqual({ stepIndex: lastStep, completed: false });
   });
 
   it("недоступная при чтении база — размеченная ошибка и ни одной записи", async () => {
@@ -255,6 +344,87 @@ describe("mergeLessonProgress — прогресс анонима в аккау�
 
     expect(result).toEqual({ success: false, error: expect.any(String) });
     expect(console.error).toHaveBeenCalled();
+  });
+});
+
+describe("mergeLessonProgress: гонка чтения и записи (#206)", () => {
+  /*
+    Порядок операций из ишью: в аккаунте записан шаг 1, с клиента приходит 2,
+    между чтением переноса и его записью другая вкладка того же аккаунта
+    успешно сохраняет шаг 4. Перенос обязан оставить 4 — атомарно сохранить
+    максимум текущего и входящего шага, не сняв отметку соседки.
+  */
+
+  function signedInWith(lessonSlug: string, stored: { stepIndex: number; completed: boolean } | null) {
+    auth.mockResolvedValue({ user: { id: "user-1" } });
+    findMany.mockResolvedValue(stored ? [{ lessonSlug, ...stored }] : []);
+    // Старый перенос собирал массив операций через модульный upsert — пусть и он
+    // будет узнаваем псевдобазой, чтобы краснеть откатом шага, а не формой вызова.
+    upsert.mockImplementation((args: unknown) => ({ upsert: args }));
+    const db = fakeDb(stored ? { [`user-1|${lessonSlug}`]: stored } : {});
+    transaction.mockImplementation((arg: unknown) => db.run(arg));
+    return db;
+  }
+
+  it("не откатывает шаг, успешно сохранённый вкладкой между чтением и записью", async () => {
+    const db = signedInWith(lesson.slug, { stepIndex: 1, completed: false });
+    // Соседка сохраняет 4 уже после того, как перенос прочитал 1, но до его записи.
+    transaction.mockImplementation(async (arg: unknown) => {
+      db.store.set(`user-1|${lesson.slug}`, { stepIndex: 4, completed: true });
+      return db.run(arg);
+    });
+
+    const result = await mergeLessonProgress({ [lesson.slug]: { stepIndex: 2, completed: false } });
+
+    expect(result).toEqual({ success: true, written: 1 });
+    expect(db.store.get(`user-1|${lesson.slug}`)).toEqual({ stepIndex: 4, completed: true });
+  });
+
+  it("не перезаписывает меньшей строкой запись, созданную параллельно с переносом", async () => {
+    const db = signedInWith(lesson.slug, null);
+    // Строки не было при чтении; её успела создать вкладка до транзакции переноса.
+    transaction.mockImplementation(async (arg: unknown) => {
+      db.store.set(`user-1|${lesson.slug}`, { stepIndex: 4, completed: true });
+      return db.run(arg);
+    });
+
+    const result = await mergeLessonProgress({ [lesson.slug]: { stepIndex: 2, completed: false } });
+
+    expect(result).toEqual({ success: true, written: 1 });
+    expect(db.store.get(`user-1|${lesson.slug}`)).toEqual({ stepIndex: 4, completed: true });
+    // Строка уже есть — создавать нечего, и переписывать её тоже нечем.
+    expect(db.create).not.toHaveBeenCalled();
+  });
+
+  it("взрослый шаг из базы доживает до ответа, а отметка анонима доставляется", async () => {
+    const db = signedInWith(lesson.slug, { stepIndex: 1, completed: false });
+    transaction.mockImplementation(async (arg: unknown) => {
+      db.store.set(`user-1|${lesson.slug}`, { stepIndex: 4, completed: false });
+      return db.run(arg);
+    });
+
+    // Аноним завершил урок на шаге 2 — отметка должна дописаться и к шагу 4.
+    const result = await mergeLessonProgress({ [lesson.slug]: { stepIndex: 2, completed: true } });
+
+    expect(result.success).toBe(true);
+    expect(db.store.get(`user-1|${lesson.slug}`)).toEqual({ stepIndex: 4, completed: true });
+  });
+});
+
+describe("saveLessonProgress: осознанный возврат к предыдущему шагу (#206)", () => {
+  it("обычное сохранение пишет меньший шаг без условий — закладка следует за человеком", async () => {
+    auth.mockResolvedValue({ user: { id: "user-1" } });
+    upsert.mockResolvedValue({});
+
+    await saveLessonProgress(lesson.slug, 0, false);
+
+    // Никаких условных записей здесь нет по замыслу: человек вправе вернуться
+    // к началу пройденного урока, и это не гонка, а его решение (#206).
+    expect(upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        update: { stepIndex: 0 },
+      })
+    );
   });
 });
 

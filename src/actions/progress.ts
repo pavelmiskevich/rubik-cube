@@ -70,9 +70,11 @@ export async function saveLessonProgress(
 }
 
 /**
- * Поля для update существующей строки. Отметка о завершении в update только
- * ставится: поля completed со значением false здесь не бывает, поэтому ни
- * повторный проход, ни слияние, ни их гонка между собой не снимут её.
+ * Поля для update существующей строки при сохранении места в уроке. Отметка о
+ * завершении в update только ставится: поля completed со значением false здесь
+ * не бывает, поэтому ни повторный проход, ни параллельные вкладки на сохранении
+ * её не снимут. Шаг же пишется как есть: закладка следует за осознанным выбором
+ * человека, вернувшегося к прежнему шагу (#206).
  */
 function updateOf(entry: ProgressEntry): { stepIndex: number; completed?: true } {
   return entry.completed
@@ -125,17 +127,44 @@ export async function mergeLessonProgress(local: unknown): Promise<MergeLessonPr
 
     const writes = Object.entries(progressToWrite(incoming, stored));
     if (writes.length > 0) {
-      // Одной транзакцией: слияние либо целиком в базе, либо нет вовсе и
-      // повторится при следующем входе с той же локальной копией.
-      await prisma.$transaction(
-        writes.map(([lessonSlug, entry]) =>
-          prisma.lessonProgress.upsert({
+      // Одной интерактивной транзакцией: слияние либо целиком в базе, либо нет
+      // вовсе и повторится при следующем входе с той же локальной копией.
+      //
+      // Прочитанное выше — только отбор «что писать»: между чтением и этой
+      // транзакцией другая вкладка того же аккаунта могла сохранить шаг дальше
+      // и даже создать строку. Поэтому внутри транзакции строку ранее
+      // вычисленным значением не переписываем (так в #206 шаг откатывался):
+      // шаг поднимаем условно, только если он в базе меньше входящего — итог
+      // всегда максимум текущего и входящего; отметку о завершении только
+      // ставим, если она ещё не стоит; строку создаём слитой записью, только
+      // если её до сих пор нет.
+      await prisma.$transaction(async (tx) => {
+        for (const [lessonSlug, entry] of writes) {
+          const row = await tx.lessonProgress.findUnique({
             where: { userId_lessonSlug: { userId, lessonSlug } },
-            create: { userId, lessonSlug, ...entry },
-            update: updateOf(entry),
-          })
-        )
-      );
+            select: { id: true },
+          });
+          if (!row) {
+            // Редкий случай, когда строка появилась между проверкой и create,
+            // — откат на уникальности: слияние отдаст ошибку, локальная копия
+            // подождёт следующего входа, но данные вкладки не пострадают.
+            await tx.lessonProgress.create({ data: { userId, lessonSlug, ...entry } });
+            continue;
+          }
+          // updateMany знает только обычные фильтры — составной ключ пары ему
+          // нельзя (ошибка валидации, поймана e2e на CI).
+          await tx.lessonProgress.updateMany({
+            where: { userId, lessonSlug, stepIndex: { lt: entry.stepIndex } },
+            data: { stepIndex: entry.stepIndex },
+          });
+          if (entry.completed) {
+            await tx.lessonProgress.updateMany({
+              where: { userId, lessonSlug, completed: false },
+              data: { completed: true },
+            });
+          }
+        }
+      });
     }
     return { success: true, written: writes.length };
   } catch (error) {
