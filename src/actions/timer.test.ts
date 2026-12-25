@@ -118,6 +118,33 @@ describe("saveSolve", () => {
     expect(create).not.toHaveBeenCalled();
   });
 
+  // #142: нестроковый скрамбл — размеченный отказ, а не общий «Не удалось
+  // сохранить», и отказ до лимитов частоты и до обращений к базе.
+  it.each([
+    ["числом", 42 as unknown as string],
+    ["массивом", ["R", "U"] as unknown as string],
+    ["объектом", { text: "R U" } as unknown as string],
+    ["true", true as unknown as string],
+  ])("нестроковый скрамбл (%s) отклоняется внятным отказом до базы", async (_name, garbage) => {
+    const result = await saveSolve(12_345, garbage);
+
+    expect(result).toEqual({ success: false, error: "Некорректный скрамбл" });
+    expect(upsert).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("мусорный скрамбл не расходует лимит частоты (#142)", async () => {
+    for (let i = 0; i < 20; i++) {
+      expect(await saveSolve(12_345, i as unknown as string)).toEqual({
+        success: false,
+        error: "Некорректный скрамбл",
+      });
+    }
+
+    const result = await saveSolve(12_345, "R U");
+    expect(result.success).toBe(true);
+  });
+
   it("недоступная база даёт размеченную ошибку, а не исключение", async () => {
     create.mockRejectedValue(new Error("connection refused"));
 
