@@ -29,6 +29,7 @@ export default async function ProfilePage() {
                 src={session.user.image}
                 alt=""
                 fill
+                sizes="96px"
                 className="object-cover"
               />
             ) : (
