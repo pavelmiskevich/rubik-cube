@@ -125,6 +125,50 @@ export type ProgressStorage = Pick<Storage, "getItem" | "setItem">;
   не должен ломаться — он просто перестаёт помнить.
 */
 
+/**
+ * localStorage не знает операции «запиши, если ключ никто не менял», а один и
+ * тот же объект правят из двух окон: запись урока и очистка после переноса
+ * (#208). Поэтому каждая правка идёт циклом: прочитать → вычислить → проверить,
+ * что строку не заменили → записать; заменили — пересчитать на свежем значении.
+ * `update` может вызываться несколько раз и обязана быть чистой: она получает
+ * содержимое и возвращает новое, либо `null`, когда менять нечего.
+ *
+ * После третьей попытки цикл сдаётся, и `forceLast` решает, что делать:
+ * уроку — дописать шаг всё равно (последний победил, как и раньше: шаг терять
+ * нельзя), очистке — отступить (перенос уже подтверждён сервером, копия подождёт
+ * следующего входа). Зазор между проверкой и записью закрыть нельзя — такова
+ * природа localStorage; от него спасает идемпотентность правила слияния.
+ *
+ * Пустой результат снимает ключ целиком, если у хранилища есть `removeItem`
+ * (у записи урока его и не бывает: запись всегда что-то добавляет).
+ */
+export function mutateStoredProgress(
+  storage: (ProgressStorage & Partial<Pick<Storage, "removeItem">>) | null,
+  update: (current: Record<string, unknown>) => Record<string, unknown> | null,
+  forceLast = false
+): void {
+  if (!storage) return;
+  const attempts = 3;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const raw = storage.getItem(LOCAL_PROGRESS_KEY);
+    const next = update(parseStoredProgress(raw));
+    if (next === null) return;
+    if (
+      (attempt === attempts - 1 && forceLast) ||
+      storage.getItem(LOCAL_PROGRESS_KEY) === raw
+    ) {
+      if (Object.keys(next).length === 0 && storage.removeItem) {
+        storage.removeItem(LOCAL_PROGRESS_KEY);
+      } else {
+        storage.setItem(LOCAL_PROGRESS_KEY, JSON.stringify(next));
+      }
+      return;
+    }
+    // Иначе — вторая вкладка записала между чтениями; пересчитываем заново.
+  }
+  // Пусто после всех попыток: нас постоянно опережали, копия ждёт спокойного момента.
+}
+
 export function readLocalProgress(
   storage: Pick<Storage, "getItem"> | null,
   lessons: readonly LessonShape[]
@@ -145,6 +189,10 @@ export function readLocalProgress(
  * Завершение при записи только ставится, как `updateOf` на сервере: у урока
  * может быть открыта вторая вкладка, которая помнит его без отметки, — её шаг
  * перезаписывает шаг, но не снимает однажды сохранённое завершение (#197).
+ *
+ * Шаг дописывается к свежему значению: если между чтением и записью ключ
+ * изменили (очистка переноса, соседняя вкладка), запись пересчитывается, а не
+ * лепится поверх устаревшего снимка (#208). Своё она всё равно допишет последней.
  */
 export function writeLocalProgress(
   storage: ProgressStorage | null,
@@ -153,15 +201,19 @@ export function writeLocalProgress(
 ): void {
   if (!storage) return;
   try {
-    const current = parseStoredProgress(storage.getItem(LOCAL_PROGRESS_KEY));
-    const stored = current[slug];
-    const everCompleted =
-      typeof stored === "object" &&
-      stored !== null &&
-      (stored as Record<string, unknown>).completed === true;
-    storage.setItem(
-      LOCAL_PROGRESS_KEY,
-      JSON.stringify({ ...current, [slug]: { ...entry, completed: entry.completed || everCompleted } })
+    mutateStoredProgress(
+      storage,
+      (current) => {
+        const stored = current[slug];
+        const everCompleted =
+          typeof stored === "object" &&
+          stored !== null &&
+          (stored as Record<string, unknown>).completed === true;
+        const merged = { ...entry, completed: entry.completed || everCompleted };
+        if (JSON.stringify(stored) === JSON.stringify(merged)) return null;
+        return { ...current, [slug]: merged };
+      },
+      true
     );
   } catch (error) {
     console.warn("writeLocalProgress failed", error);

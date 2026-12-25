@@ -138,6 +138,40 @@ describe("локальное хранилище", () => {
     });
   });
 
+  it("запись не затирает изменение, случившееся между её чтением и записью", () => {
+    // Чередование из #208: эта вкладка прочитала значение, а до записи ключа
+    // соседняя вкладка успела продвинуть другой урок и поставить завершение.
+    // Запись обязана дописать свой шаг к свежему значению, а не к устаревшему.
+    const base = memoryStorage({
+      [LOCAL_PROGRESS_KEY]: JSON.stringify({
+        cross: { stepIndex: 1, completed: false },
+        other: { stepIndex: 1, completed: false },
+      }),
+    });
+    let fired = false;
+    const injected: ProgressStorage = {
+      getItem: (key) => {
+        const value = base.getItem(key);
+        if (key === LOCAL_PROGRESS_KEY && !fired) {
+          fired = true;
+          base.setItem(
+            LOCAL_PROGRESS_KEY,
+            JSON.stringify({ other: { stepIndex: 3, completed: true } })
+          );
+        }
+        return value;
+      },
+      setItem: (key, value) => base.setItem(key, value),
+    };
+
+    writeLocalProgress(injected, "cross", { stepIndex: 2, completed: false });
+
+    expect(JSON.parse(base.data[LOCAL_PROGRESS_KEY])).toEqual({
+      other: { stepIndex: 3, completed: true },
+      cross: { stepIndex: 2, completed: false },
+    });
+  });
+
   it("недоступное хранилище не роняет урок", () => {
     const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
     // Приватный режим, запрет сайта на данные, переполненная квота.

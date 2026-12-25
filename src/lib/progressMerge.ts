@@ -14,6 +14,7 @@
 import {
   COURSE_SHAPES,
   LOCAL_PROGRESS_KEY,
+  mutateStoredProgress,
   parseStoredProgress,
   sanitizeProgressMap,
   type ProgressEntry,
@@ -75,7 +76,8 @@ export type LocalMergeOutcome = "nothing-local" | "unchanged" | "merged" | "fail
 /**
  * Переносит прогресс анонима в аккаунт: читает localStorage, отправляет на
  * сервер и после успеха очищает отправленные записи, которые не изменились.
- * Записи, сделанные в другой вкладке во время запроса, ждут следующего переноса.
+ * Записи, сделанные в другой вкладке во время запроса или перечитывания
+ * очистки, остаются локально и ждут следующего переноса (#195, #208).
  *
  * Никогда не бросает: вход не должен падать из-за прогресса. Неудача пишется
  * в лог, а локальная копия остаётся до следующей попытки — повторное слияние
@@ -109,20 +111,22 @@ export async function mergeLocalProgress(
   }
 
   try {
-    const current = parseStoredProgress(storage.getItem(LOCAL_PROGRESS_KEY));
-    const before = Object.keys(current).length;
-    for (const slug of Object.keys(local)) {
-      // Сравниваем исходные записи: проверка курса могла прижать шаг к последнему.
-      if (JSON.stringify(current[slug]) === JSON.stringify(snapshot[slug])) {
-        delete current[slug];
+    // #208: очистка перечитывает ключ внутри `mutateStoredProgress` и перед
+    // самой записью, а удаляет только записи, всё ещё равные отправленному
+    // снимку: всё, что вторая вкладка дописала после перечитывания, остаётся
+    // локально и доезжает при следующем переносе. Если очистку постоянно
+    // опережают, она отступает — перенос уже подтверждён сервером.
+    mutateStoredProgress(storage, (current) => {
+      let changed = false;
+      for (const slug of Object.keys(local)) {
+        // Сравниваем исходные записи: проверка курса могла прижать шаг к последнему.
+        if (JSON.stringify(current[slug]) === JSON.stringify(snapshot[slug])) {
+          delete current[slug];
+          changed = true;
+        }
       }
-    }
-
-    const remaining = Object.keys(current).length;
-    if (remaining !== before) {
-      if (remaining === 0) storage.removeItem(LOCAL_PROGRESS_KEY);
-      else storage.setItem(LOCAL_PROGRESS_KEY, JSON.stringify(current));
-    }
+      return changed ? current : null;
+    });
   } catch (error) {
     console.warn("clearing local progress failed", error);
   }

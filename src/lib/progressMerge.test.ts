@@ -255,3 +255,88 @@ describe("mergeLocalProgress — перенос прогресса аноним�
     await expect(mergeLocalProgress(storage, ok(1))).resolves.toBe("merged");
   });
 });
+
+describe("mergeLocalProgress — #208: запись между перечитыванием очистки и записью", () => {
+  const slug = LESSONS[0].slug;
+  const lateSlug = LESSONS[1].slug;
+  const ok = (written: number) =>
+    jest.fn(async (): Promise<MergeLessonProgressResult> => ({ success: true, written }));
+
+  beforeEach(() => {
+    jest.spyOn(console, "warn").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  /**
+   * Хранилище, моделирующее чередование из ишью: N-е чтение ключа прогресса
+   * возвращает значение как есть, но сразу после этого вторая вкладка делает
+   * свою запись — очистка прочитала значение, а удалить или перезаписать его
+   * ещё не успела.
+   */
+  function storageWithLateWrite(
+    initial: Record<string, string>,
+    readBeforeWrite: number,
+    lateWrite: (base: ReturnType<typeof memoryStorage>) => void
+  ): { store: LocalProgressStore; base: ReturnType<typeof memoryStorage> } {
+    const base = memoryStorage(initial);
+    let reads = 0;
+    let fired = false;
+    const store: LocalProgressStore = {
+      getItem: (key) => {
+        const value = base.getItem(key);
+        if (key === LOCAL_PROGRESS_KEY && !fired && ++reads === readBeforeWrite) {
+          fired = true;
+          lateWrite(base);
+        }
+        return value;
+      },
+      setItem: (key, value) => base.setItem(key, value),
+      removeItem: (key) => base.removeItem(key),
+    };
+    return { store, base };
+  }
+
+  // Чтение №1 — снимок копии для отправки, чтение №2 — перечитывание внутри
+  // очистки после ответа сервера.
+  it("новый шаг, записанный перед removeItem, остаётся локально и доезжает при повторе", async () => {
+    const saved = { [LOCAL_PROGRESS_KEY]: JSON.stringify({ [slug]: e(1, false) }) };
+    const { store, base } = storageWithLateWrite(saved, 2, (storage) =>
+      writeLocalProgress(storage, slug, e(2, true))
+    );
+
+    await expect(mergeLocalProgress(store, ok(1))).resolves.toBe("merged");
+
+    // Критерий приёмки: обновление либо остаётся локально, либо подтверждено
+    // сервером. Здесь — остаётся, и следующий перенос его отвезёт.
+    expect(JSON.parse(base.data[LOCAL_PROGRESS_KEY])).toEqual({ [slug]: e(2, true) });
+
+    const retry = ok(1);
+    await expect(mergeLocalProgress(base, retry)).resolves.toBe("merged");
+    expect(retry).toHaveBeenCalledWith({ [slug]: e(2, true) });
+    expect(base.data).toEqual({});
+  });
+
+  it("урок другой вкладки, записанный перед setItem, не затирается вместе с остальным", async () => {
+    const saved = {
+      [LOCAL_PROGRESS_KEY]: JSON.stringify({
+        [slug]: e(1, false),
+        "retired-test-lesson": e(1, true),
+      }),
+    };
+    const { store, base } = storageWithLateWrite(saved, 2, (storage) =>
+      writeLocalProgress(storage, lateSlug, e(3, true))
+    );
+
+    await expect(mergeLocalProgress(store, ok(0))).resolves.toBe("unchanged");
+
+    // Очистка обязана удалить только отправленный снимок: и поздняя запись,
+    // и уроки чужой версии курса остаются на месте.
+    expect(JSON.parse(base.data[LOCAL_PROGRESS_KEY])).toEqual({
+      [lateSlug]: e(3, true),
+      "retired-test-lesson": e(1, true),
+    });
+  });
+});
