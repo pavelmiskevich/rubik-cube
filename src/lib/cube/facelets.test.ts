@@ -192,6 +192,17 @@ describe("checkFacelets отвергает невозможные кубики",
     facelets[0] = "X" as Sticker;
     expect(reject(facelets)[0].kind).toBe("wrongInput");
   });
+
+  it("не принимает служебные имена Object вместо наклейки", () => {
+    // Оператор `in` проверяет и цепочку прототипов: «toString» проходил бы
+    // как наклейка, и центр-проверка выдала бы вместо «цвета такого на
+    // кубике нет» сообщение с undefined (или уткнулась бы в TypeError).
+    for (const key of ["toString", "constructor", "valueOf"]) {
+      const facelets = read(SOLVED_TEXT);
+      facelets[U_CENTRE] = key as unknown as Sticker;
+      expect(reject(facelets)[0].kind).toBe("wrongInput");
+    }
+  });
 });
 
 describe("сообщения об ошибках", () => {
