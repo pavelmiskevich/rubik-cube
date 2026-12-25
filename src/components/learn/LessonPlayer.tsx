@@ -385,7 +385,12 @@ export default function LessonPlayer({
                   </span>
                   <button
                     onClick={() => trainStep(index)}
-                    className="shrink-0 text-xs font-semibold text-accent-text hover:underline"
+                    /*
+                      Голый текст по 12 px — область нажатия 16 px по высоте,
+                      на телефоне мимо (#129). Отступы доводят её до 24×24,
+                      минимум из требований доступности для мелких целей.
+                    */
+                    className="shrink-0 min-h-[1.5rem] px-1.5 py-1 text-xs font-semibold text-accent-text hover:underline"
                     aria-label={`Попробовать шаг ${index + 1}: ${lessonStep.title}`}
                   >
                     Попробовать

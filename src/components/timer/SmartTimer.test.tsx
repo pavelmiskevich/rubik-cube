@@ -81,6 +81,91 @@ describe("SmartTimer: клавиатура", () => {
     expect(state()).toBe("IDLE");
   });
 
+  /*
+    Пробел — штатный способ нажать кнопку. Пока обработчик таймера висит на
+    окне и слушает все клавиши, пробел на сфокусированной кнопке ещё и взводит
+    замер (#129). Кнопка «Новый скрамбл», переключатель темы, «Выйти» — всё,
+    до чего дотянулся фокус, должно оставаться только кнопкой.
+  */
+  it("пробел на кнопке не взводит таймер и нажимает саму кнопку", async () => {
+    const pressed = jest.fn();
+    render(
+      <>
+        <SmartTimer />
+        <button type="button" onClick={pressed}>
+          Новый скрамбл
+        </button>
+      </>
+    );
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Новый скрамбл" }));
+    expect(pressed).toHaveBeenCalledTimes(1);
+
+    await user.keyboard("[Space>]");
+    expect(state()).toBe("IDLE");
+    await user.keyboard("[/Space]");
+    expect(state()).toBe("IDLE");
+    // Пробел принадлежит кнопке: она нажата, а таймер не при чём.
+    expect(pressed).toHaveBeenCalledTimes(2);
+  });
+
+  it("пробел на ссылке не взводит таймер", async () => {
+    render(
+      <>
+        <SmartTimer />
+        {/* Голый <a> — стенд для любого фокусируемого <Link>; в jsdom нет
+            роутера Next, а важен сам элемент a[href] под пробелом. */}
+        {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
+        <a href="/learn">К курсу</a>
+      </>
+    );
+
+    const user = userEvent.setup();
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole("link", { name: "К курсу" }));
+
+    await user.keyboard("[Space>][/Space]");
+    expect(state()).toBe("IDLE");
+  });
+
+  it("пробел на кнопке не трогает идущий и остановленный замер", async () => {
+    render(
+      <>
+        <SmartTimer />
+        <button type="button">Выйти</button>
+      </>
+    );
+
+    fireEvent.pointerDown(timer());
+    fireEvent.pointerUp(timer());
+    expect(state()).toBe("RUNNING");
+
+    /*
+      Фокус на кнопке без клавиш — так он и появляется в жизни: кликом.
+      Tab для фокуса здесь не годится: он сам клавиша, а идущий замер любая
+      клавиша останавливает — это правило машины состояний, не дефект.
+    */
+    const button = screen.getByRole("button", { name: "Выйти" });
+    button.focus();
+
+    const user = userEvent.setup();
+    await user.keyboard("[Space>][/Space]");
+    // Идущий замер не остановлен чужим пробелом.
+    expect(state()).toBe("RUNNING");
+
+    // Остановим сами: клавиша вне кнопки (как если фокус был на странице).
+    now += 4_000;
+    fireEvent.keyDown(window, { code: "Space", key: " " });
+    expect(state()).toBe("STOPPED");
+
+    // Пробел на кнопке не гасит остановленный результат: отпускание,
+    // которое обычно возвращает STOPPED в IDLE, здесь тоже чужое.
+    await user.keyboard("[Space>]");
+    await user.keyboard("[/Space]");
+    expect(state()).toBe("STOPPED");
+  });
+
   it("автоповтор зажатого пробела не взводит таймер заново", async () => {
     const user = userEvent.setup();
     render(<SmartTimer />);

@@ -152,7 +152,20 @@ export default function SmartTimer({
   }, [canSave, setState, updateDisplay]);
 
   useEffect(() => {
+    /*
+      Пробел — штатный способ нажать кнопку или открыть ссылку. Слушатели висят
+      на окне и видят каждую клавишу, поэтому здесь отказываемся от события,
+      когда его цель — интерактивный элемент: фокус на «Новом скрамбле»,
+      переключателе темы или «Выйти» означает, что пробел принадлежит кнопке,
+      а не таймеру (#129). Отказ полный, без preventDefault: иначе кнопка ещё
+      и не нажималась бы.
+    */
+    const forAnotherControl = (event: KeyboardEvent) =>
+      event.target instanceof Element &&
+      event.target.closest("a[href], button, input, select, textarea, [role='button'], [contenteditable='true']") !== null;
+
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (forAnotherControl(event)) return;
       if (event.code === "Space") event.preventDefault();
       if (event.repeat) return;
 
@@ -164,6 +177,7 @@ export default function SmartTimer({
     };
 
     const handleKeyUp = (event: KeyboardEvent) => {
+      if (forAnotherControl(event)) return;
       if (stateRef.current === "READY" && event.code === "Space") {
         startTimer();
       } else if (stateRef.current === "STOPPED") {

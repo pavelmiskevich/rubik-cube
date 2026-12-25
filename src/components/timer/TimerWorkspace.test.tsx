@@ -13,7 +13,7 @@
   если сохранение уедет в эффект, в промис или за перерисовку.
 */
 
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import TimerWorkspace from "./TimerWorkspace";
 import { deleteSolve, saveSolve, setSolvePenalty } from "@/actions/timer";
@@ -92,6 +92,12 @@ describe("TimerWorkspace: скрамбл и урок на момент сохр�
 
     await user.click(screen.getByTestId("new-scramble"));
     expect(scramble()).toBe("скрамбл-2");
+
+    /*
+      Клик остаётся фокусом на кнопке, а пробел с #129 принадлежит кнопке.
+      Возвращаем фокус странице — так замер снова взводится клавишей.
+    */
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
 
     await solve(user, 7_000);
 
@@ -245,25 +251,33 @@ describe("TimerWorkspace: правка последней сборки (#122)", 
     expect(deleteSolveMock).not.toHaveBeenCalled();
   });
 
-  it("пробел на кнопке в фокусе — это таймер, а не нажатие", async () => {
+  /*
+    Контракт переписан вместе с #129. Раньше пробел силыком принадлежал таймеру:
+    он стартовал замер и глушил нажатие сфокусированной кнопки. Теперь клавиша
+    доставает кнопке, а таймер в стороне — так работает любой сайт и так требует
+    доступность. Замер не стартует, пока фокус на кнопке.
+  */
+  it("пробел на сфокусированной кнопке — её клавиша, таймер не при делах", async () => {
     const user = userEvent.setup();
     render(<TimerWorkspace canSave />);
     await solve(user, 5_000);
+    expect(screen.getByTestId("timer").getAttribute("data-state")).toBe("IDLE");
 
-    // Мышь фокуса кнопке не отдаёт.
+    /*
+      Мышь фокуса кнопке не отдаёт — оставлено от #122: клик по «+2» не должен
+      потом отбирать пробел у таймера.
+    */
     await user.click(button("+2"));
     expect(document.activeElement).not.toBe(button("+2"));
 
     act(() => button("Удалить").focus());
     await user.keyboard("[Space>]");
-    // fireEvent возвращает false, если отпускание погашено.
-    expect(fireEvent.keyUp(button("Удалить"), { code: "Space", key: " " })).toBe(false);
-    expect(deleteSolveMock).not.toHaveBeenCalled();
+    await user.keyboard("[/Space]");
 
-    // Замер пошёл, и погасшая кнопка фокус потеряла: Enter её не нажмёт.
-    expect(document.documentElement.dataset.focus).toBe("on");
-    expect(document.activeElement).toBe(document.body);
-    await user.keyboard("[Enter]");
-    expect(deleteSolveMock).not.toHaveBeenCalled();
+    // Кнопка нажала сама себя: сборка удалена.
+    expect(deleteSolveMock).toHaveBeenCalledWith("solve-1");
+    // А таймер не вмешивался: замер не взведён, экран не гас.
+    expect(document.documentElement.dataset.focus).toBe("off");
+    expect(screen.getByTestId("timer").getAttribute("data-state")).toBe("IDLE");
   });
 });

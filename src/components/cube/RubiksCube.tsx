@@ -397,6 +397,13 @@ const RubiksCube = forwardRef<RubiksCubeRef, RubiksCubeProps>(({ onRotateEnd, on
       <Canvas
         camera={{ position: [5, 5, 5], fov: 45 }}
         gl={{ antialias: true, toneMapping: THREE.ACESFilmicToneMapping }}
+        /*
+          Холст WebGL сам по себе пуст для скринридера и падает на аудит по
+          правилу canvas-alt (#129). fallback r3f кладёт содержимое внутрь
+          <canvas> — это и запасной текст, и доступное имя; крутить куб с
+          клавиатуры теперь могут кнопки, а не только жест.
+        */
+        fallback={<span>Трёхмерный кубик: вращайте грани мышью или кнопками под кубиком.</span>}
       >
         <ambientLight intensity={0.5} />
         <directionalLight position={[10, 10, 10]} intensity={1.2} />
