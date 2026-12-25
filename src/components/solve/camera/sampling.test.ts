@@ -69,6 +69,16 @@ describe("sampleFace", () => {
     expect(sampleFace(face(150, 0.12))).toEqual(COLOURS);
   });
 
+  it("микрокадр 2×2 даёт девять цветов без undefined — распознавание не зависнет", () => {
+    // Так рисует неинициализированная виртуальная камера (#224): под середины
+    // клеток сетки не остаётся ни пикселя, и раньше цвет становился undefined.
+    const image: PixelImage = { data: new Uint8ClampedArray(2 * 2 * 4), width: 2, height: 2 };
+    const samples = sampleFace(image);
+
+    expect(samples).toHaveLength(9);
+    for (const rgb of samples) expect(rgb.every(Number.isFinite)).toBe(true);
+  });
+
   it("не принимает блик за белую наклейку", () => {
     const glare = face(150);
     const data = glare.data as Uint8ClampedArray;
@@ -117,5 +127,9 @@ describe("robustColour", () => {
         [230, 232, 229],
       ])
     ).toEqual([255, 255, 255]);
+  });
+
+  it("пустому пятну даёт чёрный, а не набор undefined", () => {
+    expect(robustColour([])).toEqual([0, 0, 0]);
   });
 });

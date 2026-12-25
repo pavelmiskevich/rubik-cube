@@ -9,6 +9,10 @@
  * замыкание жило до перезагрузки страницы. Здесь закрытие очереди разрешает
  * и текущий поворот, и ждущие, и все последующие. Куб без WebGL в тестах не
  * поднять, а очередь — можно.
+ *
+ * Разрешение несёт признак завершения (#226): `true` — поворот доигран,
+ * `false` — снят закрытием. Иначе вызывающая сторона на размонтированном
+ * кубе сообщала бы о ходе, которого не было (`onMove` в `RubiksCube`).
  */
 
 /**
@@ -18,8 +22,8 @@
 export type SliceTurnStart = (finish: () => void) => void;
 
 export class SliceQueue {
-  /** Разрешить обещание текущего поворота. Есть, пока поворот идёт. */
-  private settleActive: (() => void) | null = null;
+  /** Разрешить обещание текущего поворота с признаком доигранности. Есть, пока поворот идёт. */
+  private settleActive: ((played: boolean) => void) | null = null;
   private readonly waiting: Array<() => void> = [];
   private closed = false;
 
@@ -29,43 +33,44 @@ export class SliceQueue {
   }
 
   /**
-   * Поставить поворот в очередь. Обещание разрешается, когда поворот доигран
-   * или очередь закрыта, — что раньше. В закрытой очереди поворот не начинается.
+   * Поставить поворот в очередь. Обещание разрешается `true`, когда поворот
+   * доигран, или `false`, когда очередь закрыта раньше. В закрытой очереди
+   * поворот не начинается и разрешается `false` сразу.
    */
-  run(start: SliceTurnStart): Promise<void> {
+  run(start: SliceTurnStart): Promise<boolean> {
     return new Promise((resolve) => {
       const begin = () => {
         if (this.closed) {
-          resolve();
+          resolve(false);
           return;
         }
         let settled = false;
-        const settle = () => {
+        const settle = (played: boolean) => {
           if (settled) return;
           settled = true;
           if (this.settleActive === settle) this.settleActive = null;
-          resolve();
+          resolve(played);
         };
         this.settleActive = settle;
         start(() => {
           if (settled) return;
-          settle();
+          settle(true);
           this.next();
         });
       };
 
-      if (this.closed) resolve();
+      if (this.closed) resolve(false);
       else if (this.busy) this.waiting.push(begin);
       else begin();
     });
   }
 
-  /** Снять куб: текущий и ждущие повороты разрешаются, новые — сразу. */
+  /** Снять куб: текущий и ждущие повороты разрешаются снятыми, новые — сразу снятыми. */
   close(): void {
     this.closed = true;
     const active = this.settleActive;
     this.settleActive = null;
-    active?.();
+    active?.(false);
     const waiting = this.waiting.splice(0);
     waiting.forEach((begin) => begin());
   }
