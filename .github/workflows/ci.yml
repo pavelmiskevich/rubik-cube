@@ -64,6 +64,10 @@ jobs:
       - name: Typecheck
         run: npx tsc --noEmit
 
+      # Спеки Cypress корневой tsconfig исключает — у них свой проект (#229).
+      - name: Typecheck cypress
+        run: npm run typecheck:cypress
+
       - name: Unit tests
         # Покрытие считается здесь же, а не вторым прогоном (#133): пороги в
         # jest.config.js проверяются на том же прогоне, что и тесты, и покрытие

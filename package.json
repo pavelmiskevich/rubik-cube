@@ -12,6 +12,8 @@
     "lint": "eslint .",
     "test": "jest",
     "test:coverage": "jest --coverage",
+    "typecheck": "tsc --noEmit",
+    "typecheck:cypress": "tsc --noEmit -p cypress",
     "prepare": "husky",
     "postinstall": "prisma generate",
     "test:e2e": "start-server-and-test dev http://localhost:3000 \"cypress run\"",
@@ -59,10 +61,12 @@
     "typescript": "^5"
   },
   "overrides": {
-    "mysql2": "^3.24.4",
+    "mysql2": "^3.25.0",
     "deepmerge-ts": "^8.0.2",
     "effect": "^3.22.5",
     "glob": "^14.0.6",
-    "minimatch@^10.2.2": "^11.0.9"
+    "minimatch@^10.2.2": "^11.0.9",
+    "jsdom": "^31.3.0",
+    "parse5": "^8.1.1"
   }
 }
