@@ -17,6 +17,9 @@ import { EMAIL_MAX_LENGTH, LOGIN_RATE_LIMITED } from "@/lib/credentialLimits";
  */
 const NETWORK_ERROR = "Не получилось связаться с сайтом, попробуйте ещё раз";
 
+/** Общее сообщение для сбоев входа, не связанных с учётными данными. */
+const GENERIC_ERROR = "Что-то пошло не так";
+
 /**
  * `google` — подключён ли провайдер Google; решает сервер (#124).
  *
@@ -56,13 +59,25 @@ export default function LoginForm({ google }: { google: boolean }) {
       });
       // Отказ callback'а приходит кодом 200, его признаки — в полях ответа:
       // при отказе библиотека обнуляет url, код отказа лежит в code.
-      // rate_limited — лимит подбора (#101), иначе — неверные данные.
+      // Неверные данные и лимит подбора приходят как CredentialsSignin
+      // (#101); прочие коды (Configuration при сбое внутри проверки,
+      // CallbackRouteError, AccessDenied) — сбой сервера, а не пароль.
       if (res?.error) {
-        setError(
-          res.code === LOGIN_RATE_LIMITED
-            ? "Слишком много попыток. Попробуйте позже."
-            : "Неверный email или пароль"
-        );
+        if (res.error === "CredentialsSignin") {
+          setError(
+            res.code === LOGIN_RATE_LIMITED
+              ? "Слишком много попыток. Попробуйте позже."
+              : "Неверный email или пароль"
+          );
+        } else {
+          setError(GENERIC_ERROR);
+        }
+        return;
+      }
+      // signIn может вернуться пустым (отказ списка провайдеров) или
+      // неуспешным без поля error — это не успешный вход.
+      if (!res || !res.ok) {
+        setError(GENERIC_ERROR);
         return;
       }
       // signIn обновляет только свою вкладку; getSession поднимает сессию
