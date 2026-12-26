@@ -182,10 +182,14 @@ async function main() {
     "--no-default-browser-check",
     "about:blank",
   ], { stdio: "ignore" });
+  // Корень дерева браузера и страница живут до finally: лаунчер Edge отваливается
+  // сразу, а браузерное дерево — под владельцем порта CDP (portOwner).
+  let browserRoot = "";
+  let page = null;
   try {
     await waitJson(`http://127.0.0.1:${CDP_PORT}/json/version`);
     // корень дерева браузера — лаунчер Edge отваливается, висящий на порту живёт всё время
-    const browserRoot = portOwner(CDP_PORT);
+    browserRoot = portOwner(CDP_PORT);
     console.log(`BROWSER_ROOT,${browserRoot}`);
     let target = null;
     for (let i = 0; i < 60 && !target; i++) {
@@ -198,7 +202,7 @@ async function main() {
       if (!target) await sleep(500);
     }
     if (!target) throw new Error("нет page-таргета в Edge");
-    const page = new Cdp(target.webSocketDebuggerUrl);
+    page = new Cdp(target.webSocketDebuggerUrl);
     await page.open();
     await page.cmd("Page.enable");
     await page.cmd("Page.navigate", { url: "http://localhost:3000/trainer" });
@@ -243,6 +247,18 @@ async function main() {
 
     await page.cmd("Page.navigate", { url: "about:blank" });
   } finally {
+    // Убираем за собой всё дерево: сначала штатный Browser.close (не ждём дольше
+    // 1,5 с — если браузер уже мёртв, ответ не придёт), затем WebSocket, чтобы
+    // Node не висел на открытом сокете, и taskkill по обоим корням.
+    if (page) {
+      try { await Promise.race([page.cmd("Browser.close"), sleep(1500)]); } catch { /* браузер уже мёртв */ }
+      try { page.ws.close(); } catch { /* сокет уже закрыт */ }
+    }
+    // Лаунчер Edge к этому моменту обычно уже завершился сам; живое дерево
+    // браузера висит под browserRoot (владелец порта CDP), поэтому бьём и его.
+    if (browserRoot && browserRoot !== String(edge.pid)) {
+      spawnSync("taskkill.exe", ["/PID", browserRoot, "/T", "/F"], { stdio: "ignore" });
+    }
     spawnSync("taskkill.exe", ["/PID", String(edge.pid), "/T", "/F"], { stdio: "ignore" });
   }
   console.log("DONE");
