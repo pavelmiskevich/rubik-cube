@@ -122,9 +122,14 @@ compose exec -T db psql -q -U rubik -d rubik -v ON_ERROR_STOP=1 \
 # к базе не подключается — клиент берётся из контейнера базы.
 restore_from() {
   local file="$1"
+  # Зеркало deploy/README.md: без проверки до пайпа DROP SCHEMA ушёл бы в psql
+  # до открытия файла, а при сбое pg_restore чистый EOF закоммитил бы пустую
+  # схему; вставка обрыва COPY и RAISE EXCEPTION срывают транзакцию (#216).
+  test -r "$file" || return 1
   # shellcheck disable=SC2016
   { echo 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;';
-    compose exec -T db pg_restore --no-owner --no-acl -f - < "$file"; } |
+    compose exec -T db pg_restore --no-owner --no-acl -f - < "$file" \
+      || printf '\n\\.\nDO $$ BEGIN RAISE EXCEPTION '\''pg_restore failed'\''; END $$;\n'; } |
     compose exec -T db sh -c 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -X -v ON_ERROR_STOP=1 --single-transaction'
 }
 restore_from "$dump"
