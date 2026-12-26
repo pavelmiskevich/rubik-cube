@@ -151,6 +151,11 @@ sleep 1
 if run_backup >/dev/null 2>&1; then fail "второй запуск поверх идущего не отвергнут"; fi
 kill "$holder"
 wait "$holder" 2>/dev/null || true
+# flock(1) из busybox fork-ит команду, а не подменяет себя: kill владельца
+# не всегда догоняет sleep, и блокировка висела бы до конца его сна. Ждём
+# фактического освобождения — следующие сценарии не зависят от реализации.
+for _ in $(seq 1 40); do flock -n "$backups" true 2>/dev/null && break; sleep 1; done
+flock -n "$backups" true 2>/dev/null || fail "блокировка $backups не освободилась"
 untouched "параллельный запуск"
 ok "параллельный запуск отвергнут"
 
@@ -158,6 +163,69 @@ compose stop db >/dev/null 2>&1
 if run_backup >/dev/null 2>&1; then fail "при остановленной базе копия сделана"; fi
 untouched "база остановлена"
 ok "база остановлена — отказ, прежняя копия на месте"
+
+echo "Прерывание"
+# Сценарии ниже требуют живой базы, а предыдущий остановил её.
+start_db() {
+  compose start db >/dev/null 2>&1
+  for _ in $(seq 1 60); do
+    compose exec -T db pg_isready -q -U rubik -d rubik >/dev/null 2>&1 && return 0
+    sleep 1
+  done
+  fail "база не поднялась заново"
+}
+start_db
+ok "база поднята после остановки"
+
+# SIGTERM/SIGINT (systemctl stop, перезагрузка, Ctrl-C) не должны оставлять на
+# сервере проверочный контейнер и каталог .work-* с незашифрованным дампом (#219).
+# Окно для сигнала даёт образ проверочной базы, который не поднимется: скрипт
+# крутит цикл pg_isready целую минуту, и всё это время контейнер жив. Запуск —
+# списком присваиваний и простой командой, а не через run_backup: только так
+# $! оказывается процессом самого скрипта, а не подоболочкой.
+# Сигнал — SIGTERM: фоновые задачи оболочки без управления заданиями получают
+# SIGINT игнорируемым, и проверить его из теста так же, как systemd, нельзя.
+check_running=""
+RUBIK_DIR="$app" BACKUP_ROOT="$backups" BACKUP_OUTGOING="$outgoing" \
+  BACKUP_GROUP="$(id -gn)" BACKUP_KEEP=3 BACKUP_CHECK_IMAGE=alpine:3.20 \
+  "$script" >/dev/null 2>&1 &
+backup_pid=$!
+for _ in $(seq 1 120); do
+  check_running=$(docker ps -a --format '{{.Names}}' | grep '^rubik-cube-backup-check-' || true)
+  [[ -n "$check_running" ]] && break
+  kill -0 "$backup_pid" 2>/dev/null || break
+  sleep 1
+done
+kill -0 "$backup_pid" 2>/dev/null || fail "TERM: копия завершилась раньше, чем её удалось прервать"
+[[ -n "$check_running" ]] || fail "TERM: проверочный контейнер не появился — прерывать нечего"
+kill -TERM "$backup_pid"
+code=0
+wait "$backup_pid" || code=$?
+[[ $code -eq 143 ]] || fail "TERM: код возврата $code, а не 143"
+leftovers && fail "TERM: остались временные файлы или проверочный контейнер"
+ok "TERM: код 143, проверочный контейнер и рабочий каталог убраны"
+
+echo "Отказ шифрования"
+# Сбой age, chgrp или chmod оставляет на заборе .latest.partial и
+# .stamp.partial (#219). age здесь — заглушка: создала выходной файл и упала,
+# как настоящая при нехватке места или испорченном списке получателей.
+sleep 1
+mkdir -p "$work/bin"
+cat > "$work/bin/age" <<'FAKE'
+#!/bin/bash
+out="" prev=""
+for a in "$@"; do [[ "$prev" == "-o" ]] && out=$a; prev=$a; done
+[[ -n "$out" ]] && : > "$out"
+exit 1
+FAKE
+chmod +x "$work/bin/age"
+if run_backup env PATH="$work/bin:$PATH" >/dev/null 2>&1; then
+  fail "копия опубликована при отказе шифрования"
+fi
+[[ "$(sha256sum "$outgoing/latest.dump.age" "$outgoing/latest.stamp")" == "$published" ]] \
+  || fail "отказ шифрования: прежняя копия на заборе подменена"
+leftovers && fail "отказ шифрования: остались частичные или временные файлы"
+ok "при отказе шифрования .partial-файлы убраны, прежняя копия на заборе не тронута"
 
 echo "Ключ забора"
 for command in "" "bash" "latest now" "cat /etc/passwd" "stamp; id"; do

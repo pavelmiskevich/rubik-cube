@@ -31,6 +31,13 @@ const NETWORK_ERROR = "Не получилось связаться с сайт�
 export default function LoginForm({ google }: { google: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  /*
+    #204: по завершении действия формы React по штату зовёт form.reset() и
+    стирает неуправляемые поля — почту приходилось набирать заново. Почту держим
+    в состоянии (управляемое поле переживает сброс), пароль намеренно нет: с
+    неудачной попыткой он очищается, и просим ввести его заново.
+  */
+  const [email, setEmail] = useState("");
   const searchParams = useSearchParams();
   const router = useRouter();
   const registered = searchParams.get("registered");
@@ -94,6 +101,8 @@ export default function LoginForm({ google }: { google: boolean }) {
           autoComplete="email"
           maxLength={EMAIL_MAX_LENGTH}
           required
+          value={email}
+          onChange={(event) => setEmail(event.currentTarget.value)}
         />
         <Field
           label="Пароль"
@@ -102,6 +111,11 @@ export default function LoginForm({ google }: { google: boolean }) {
           autoComplete="current-password"
           required
         />
+        {error && (
+          <p className="text-xs text-muted">
+            Пароль после неудачной попытки введите заново.
+          </p>
+        )}
         <Button type="submit" disabled={loading} className="w-full">
           {loading ? "Загрузка..." : "Войти"}
         </Button>

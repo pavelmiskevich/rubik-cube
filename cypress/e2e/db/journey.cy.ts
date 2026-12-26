@@ -58,6 +58,22 @@ function openLesson(slug: string) {
   cy.get("canvas").should("exist");
 }
 
+/**
+ * Регистрация — со своего адреса клиента: регистрации ограничены пятью на
+ * адрес за 15 минут, и без этого повторные прогоны набора с базой упирались
+ * бы в общий счётчик `register:unknown` (#229, образец — ownClientAddress
+ * в logout.cy.ts). Перехватываем именно POST регистрации, а не весь трафик:
+ * глобальный прогон через cy.intercept замедляет загрузку dev-ассетов, и
+ * проверка подписей на /stats (#123) может не дождаться метки, которая
+ * появляется только после гидратации.
+ */
+function ownAddressForRegistration() {
+  const ip = `203.0.113.${Cypress._.random(1, 254)}`;
+  cy.intercept({ method: "POST", pathname: "/register" }, (req) => {
+    req.headers["x-forwarded-for"] = ip;
+  });
+}
+
 function playToEnd() {
   cy.contains("button", "Шаг вперёд").then(($button) => {
     if ($button.is(":disabled")) return;
@@ -129,6 +145,7 @@ function signIn(email: string) {
 describe("Путь человека с базой", () => {
   it("от уроков без входа до статистики в аккаунте, без задвоений", () => {
     const email = `e2e-${Date.now()}-${Cypress._.random(1e6)}@example.test`;
+    ownAddressForRegistration();
     cy.intercept({ method: "POST", pathname: "/timer" }).as("saveSolve");
 
     cy.log("**Уроки без входа**");
@@ -208,6 +225,14 @@ describe("Путь человека с базой", () => {
     cy.log("**/stats: сборки из базы и Ao5**");
     cy.visit("/stats");
     cy.get('[data-testid="solve-list"] li').should("have.length", 5);
+    // Подписи сборок — клиентские: SolveList печатает их только после
+    // гидратации, и цикл ниже без этого ожидания читал бы пустой SSR-текст
+    // (гонка, которую `next dev` выигрывал не на каждом прогоне).
+    cy.get('[data-testid="solve-list"] li time').should(($times) => {
+      $times.each((_, el) => {
+        expect(el.textContent, "подписка сборки").not.to.eq("");
+      });
+    });
     snapshot(email).then(({ solves, trainingSessions }) => {
       expect(trainingSessions).to.eq(1);
       expect(solves).to.have.length(5);

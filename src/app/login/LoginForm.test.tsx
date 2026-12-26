@@ -22,7 +22,7 @@
   лимит подбора (#101) от неверных данных.
 */
 
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 const signIn = jest.fn();
@@ -176,5 +176,37 @@ describe("LoginForm: вход почтой и паролем (#213)", () => {
     await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(NETWORK_ERROR));
     expect(push).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Войти" })).toHaveProperty("disabled", false);
+  });
+});
+
+describe("LoginForm: поля после сбоя (#204)", () => {
+  beforeEach(() => {
+    signIn.mockReset();
+    getSession.mockReset();
+    push.mockReset();
+  });
+
+  it("сбой — почту сохраняем, пароль просим ввести заново, повтор проходит", async () => {
+    // Сетевой сбой: signIn отклонён, форма остаётся открытой с сообщением.
+    signIn.mockRejectedValue(new TypeError("Failed to fetch"));
+    const { container } = render(<LoginForm google={false} />);
+    await fillAndSubmit();
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(NETWORK_ERROR));
+
+    // Завершённое действие формы React по штату зовёт form.reset(): неуправляемые
+    // поля стираются. Почта — управляемая, остаётся; пароль — нет, и о его
+    // повторном вводе говорим прямо.
+    const email = screen.getByLabelText("Электронная почта") as HTMLInputElement;
+    const password = screen.getByLabelText("Пароль") as HTMLInputElement;
+    expect(email.value).toBe("ivan@example.com");
+    expect(password.value).toBe("");
+    expect(screen.getByText(/пароль.*заново/i)).toBeTruthy();
+
+    // Повтор не должен упираться в пустую почту: вводим только пароль заново —
+    // change вместо type, чтобы reset не разъезжался с трекингом значений в jsdom.
+    fireEvent.change(password, { target: { value: "secret123" } });
+    await userEvent.click(screen.getByRole("button", { name: "Войти" }));
+    await waitFor(() => expect(signIn).toHaveBeenCalledTimes(2));
+    expect(container).toBeTruthy();
   });
 });
