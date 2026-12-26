@@ -28,7 +28,9 @@ $cy = Start-Process -FilePath 'npx.cmd' -ArgumentList @(
   '--spec', 'cypress/qa/load-cube.cy.ts', '--env', "phase=$Phase"
 ) -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru -NoNewWindow
 
-$deadline = (Get-Date).AddSeconds(180)
+# Дедлайн маркера — 360 с: на нагруженной агентской машине (~50 узлов Node)
+# запуск Cypress/Electron в headless доходил до ~240 с, старых 180 с не хватало.
+$deadline = (Get-Date).AddSeconds(360)
 while (-not (Test-Path $marker) -and (Get-Date) -lt $deadline -and -not $cy.HasExited) { Start-Sleep -Milliseconds 500 }
 if (-not (Test-Path $marker)) {
   if (-not $cy.HasExited) { try { $cy.Kill() } catch { } }
