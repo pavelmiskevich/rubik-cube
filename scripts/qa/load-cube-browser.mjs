@@ -8,17 +8,28 @@
   журнала — факт, который идёт в отчёт: WebGL-рендерер, кадры в секунду,
   время отклика команды в окне замера.
 
+  Экземпляр браузера привязан к замеру (замечание владельца к PR #262): на каждый
+  запуск — свой временный профиль и --remote-debugging-port=0; фактический адрес
+  читается из DevToolsActivePort этого профиля, а владелец порта признаётся своим
+  только по цепочке родителей до нашего лаунчера (scripts/qa/browser-instance.cjs).
+  Чужому браузеру команды не шлются и он не завершается ни при каком раскладе.
+
   Сервер разработки (`next dev` на 3000) должен быть запущен заранее.
 
   node scripts/qa/load-cube-browser.mjs <путь-к-csv>
 */
 
 import { spawn, spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+// Хелпер разрешения экземпляра — CommonJS, чтобы его же проверял jest без ESM-конфига.
+const require = createRequire(import.meta.url);
+const { resolveOwnedBrowser } = require("./browser-instance.cjs");
 
 const EDGE = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
-const CDP_PORT = 9333;
-const PROFILE = process.env.TEMP + "\\rubik-qa-edge-profile";
 const CSV = process.argv[2];
 if (!CSV) {
   console.error("usage: node scripts/qa/load-cube-browser.mjs <csv-path>");
@@ -31,6 +42,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function portOwner(port) {
   const r = spawnSync("powershell.exe", ["-NoProfile", "-Command",
     `(Get-NetTCPConnection -LocalPort ${port} -State Listen | Select-Object -First 1 -ExpandProperty OwningProcess)`],
+    { encoding: "utf8" });
+  return (r.stdout || "").trim();
+}
+
+/** PID родителя процесса: Windows сохраняет ParentProcessId и после смерти родителя. */
+function parentOf(pid) {
+  const r = spawnSync("powershell.exe", ["-NoProfile", "-Command",
+    `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" | Select-Object -ExpandProperty ParentProcessId)`],
     { encoding: "utf8" });
   return (r.stdout || "").trim();
 }
@@ -173,28 +192,37 @@ async function main() {
   await sampler("S0-dev-idle", 30, ["-DevPort", "3000"]);
   latencyProbe("S0");
 
+  // Временный профиль на каждый запуск: в его корне Edge сам пишет фактический
+  // порт DevToolsActivePort (--remote-debugging-port=0 назначает свободный порт).
+  const profileDir = mkdtempSync(join(tmpdir(), "rubik-qa-edge-"));
   const edge = spawn(EDGE, [
     "--headless=new",
-    `--remote-debugging-port=${CDP_PORT}`,
-    `--user-data-dir=${PROFILE}`,
+    "--remote-debugging-port=0",
+    `--user-data-dir=${profileDir}`,
     "--window-size=1280,800",
     "--no-first-run",
     "--no-default-browser-check",
     "about:blank",
   ], { stdio: "ignore" });
-  // Корень дерева браузера и страница живут до finally: лаунчер Edge отваливается
-  // сразу, а браузерное дерево — под владельцем порта CDP (portOwner).
-  let browserRoot = "";
+  // Экземпляр и страница живут до finally: адрес и корень дерева подтверждает
+  // resolveOwnedBrowser, лаунчер Edge к концу прогона обычно уже завершился сам.
+  let inst = null;
   let page = null;
   try {
-    await waitJson(`http://127.0.0.1:${CDP_PORT}/json/version`);
-    // корень дерева браузера — лаунчер Edge отваливается, висящий на порту живёт всё время
-    browserRoot = portOwner(CDP_PORT);
-    console.log(`BROWSER_ROOT,${browserRoot}`);
+    inst = await resolveOwnedBrowser({
+      launcherPid: edge.pid,
+      profileDir,
+      readFile: (p) => readFileSync(p, "utf8"),
+      portOwner,
+      parentOf,
+      sleep,
+    });
+    console.log(`BROWSER_ROOT,${inst.browserRoot},port,${inst.port}`);
+    await waitJson(`${inst.endpoint}/json/version`);
     let target = null;
     for (let i = 0; i < 60 && !target; i++) {
       try {
-        const r = await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`);
+        const r = await fetch(`${inst.endpoint}/json/list`);
         if (r.ok) target = (await r.json()).find((t) => t.type === "page");
       } catch {
         /* список ещё пуст */
@@ -219,7 +247,7 @@ async function main() {
     console.log("FPS,S1-cube-idle," + (await page.eval(fpsExpr(5))));
 
     // S1 — страница с кубом в покое.
-    const s1 = sampler("S1-cube-idle", 30, ["-DevPort", "3000", "-BrowserRootPids", browserRoot]);
+    const s1 = sampler("S1-cube-idle", 30, ["-DevPort", "3000", "-BrowserRootPids", inst.browserRoot]);
     await sleep(15000);
     latencyProbe("S1");
     await s1;
@@ -228,7 +256,7 @@ async function main() {
     // поэтому окно привязано не к секундам, а к завершению выборки сэмплера.
     await shot(page, process.env.TEMP + "\\rubik-qa-before.png");
     let s2done = false;
-    const s2 = sampler("S2-cube-rotate", 14, ["-DevPort", "3000", "-BrowserRootPids", browserRoot]);
+    const s2 = sampler("S2-cube-rotate", 14, ["-DevPort", "3000", "-BrowserRootPids", inst.browserRoot]);
     s2.then(() => { s2done = true; }, () => { s2done = true; });
     const drags = await rotate(page, 180, () => s2done);
     await shot(page, process.env.TEMP + "\\rubik-qa-after.png");
@@ -240,26 +268,34 @@ async function main() {
     await page.cmd("Page.navigate", { url: "http://localhost:3000/learn" });
     await sleep(4000);
     console.log("FPS,S3-learn-idle," + (await page.eval(fpsExpr(3))));
-    const s3 = sampler("S3-learn-idle", 30, ["-DevPort", "3000", "-BrowserRootPids", browserRoot]);
+    const s3 = sampler("S3-learn-idle", 30, ["-DevPort", "3000", "-BrowserRootPids", inst.browserRoot]);
     await sleep(15000);
     latencyProbe("S3");
     await s3;
 
     await page.cmd("Page.navigate", { url: "about:blank" });
   } finally {
-    // Убираем за собой всё дерево: сначала штатный Browser.close (не ждём дольше
-    // 1,5 с — если браузер уже мёртв, ответ не придёт), затем WebSocket, чтобы
-    // Node не висел на открытом сокете, и taskkill по обоим корням.
+    // Команды и taskkill — только процессам, подтверждённо принадлежащим замеру:
+    // нашему лаунчеру (его дерево всегда наше) и, если экземпляр подтверждён,
+    // владельцу порта в этом дереве. Неподтверждённый процесс остаётся нетронутым.
+    // Сначала штатный Browser.close (не ждём дольше 1,5 с — если браузер уже мёртв,
+    // ответ не придёт), затем WebSocket, чтобы Node не висел на открытом сокете.
     if (page) {
       try { await Promise.race([page.cmd("Browser.close"), sleep(1500)]); } catch { /* браузер уже мёртв */ }
       try { page.ws.close(); } catch { /* сокет уже закрыт */ }
     }
-    // Лаунчер Edge к этому моменту обычно уже завершился сам; живое дерево
-    // браузера висит под browserRoot (владелец порта CDP), поэтому бьём и его.
-    if (browserRoot && browserRoot !== String(edge.pid)) {
-      spawnSync("taskkill.exe", ["/PID", browserRoot, "/T", "/F"], { stdio: "ignore" });
+    const killRoots = inst && String(inst.browserRoot) !== String(edge.pid)
+      ? [edge.pid, inst.browserRoot]
+      : [edge.pid];
+    for (const pid of killRoots) {
+      spawnSync("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
     }
-    spawnSync("taskkill.exe", ["/PID", String(edge.pid), "/T", "/F"], { stdio: "ignore" });
+    // Временный профиль — наш, удаляем после зачистки дерева; Windows ещё
+    // секунду-другую держит файлы после taskkill, поэтому пауза и ретраи.
+    if (profileDir.includes("rubik-qa-edge-")) {
+      await sleep(1000);
+      try { rmSync(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }); } catch { /* файлы ещё заняты */ }
+    }
   }
   console.log("DONE");
 }
