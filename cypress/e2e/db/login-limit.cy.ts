@@ -6,26 +6,41 @@
  * пару «адрес + email» — дальше отказ с кодом rate_limited и на прямом адресе,
  * и в форме; другая почта с того же адреса при этом входит.
  *
- * Счётчики живут в памяти сервера до конца прогона, поэтому почты — свои на
- * каждый запуск.
+ * Счётчики живут в памяти сервера до конца прогона, а упавший тест Cypress
+ * перезапускает (retries), поэтому почту и адрес клиента каждый тест получает
+ * в beforeEach — он выполняется и при повторе. Константы уровня модуля
+ * переносили бы на повтор уже заблокированную пару, и повтор падал бы
+ * детерминированно (#229). Каждый тест регистрирует своих пользователей и сам
+ * наполняет свой счётчик: проходит в изоляции и не зависит от побочных
+ * эффектов соседей.
  *
  * Адрес клиента задаётся заголовком X-Forwarded-For, как его ставит прокси на
  * проде. Без него сервер видит у запросов Cypress и у браузера разные адреса
  * (127.0.0.1 и ::1) — для ограничителя это два разных человека, и сценарий
- * проверял бы не правило, а устройство тестового стенда.
+ * проверял бы не правило, а устройство тестового стенда. Свой адрес на тест —
+ * ещё и чтобы регистрации (пять на адрес за 15 минут) не шли через общий
+ * `register:unknown`, как это ломало повторные прогоны (#229, образец —
+ * ownClientAddress в logout.cy.ts).
  */
-const run = Date.now();
-const victim = `limit-victim-${run}@example.com`;
-const neighbour = `limit-neighbour-${run}@example.com`;
 const PASSWORD = "e2e-password-1";
-const CLIENT_IP = "198.51.100.77";
 
-/** Все запросы браузера — с одного адреса клиента, как за прокси. */
-function behindProxy() {
+const uniqueEmail = (prefix: string) =>
+  `${prefix}-${Date.now()}-${Cypress._.random(1e6)}@example.test`;
+
+/** Пары текущего теста: обновляются в beforeEach, то есть и при retries. */
+let clientIp = "";
+let victim = "";
+let neighbour = "";
+
+beforeEach(() => {
+  clientIp = `203.0.113.${Cypress._.random(1, 254)}`;
+  victim = uniqueEmail("limit-victim");
+  neighbour = uniqueEmail("limit-neighbour");
+  // Все запросы браузера — с адреса теста, как за прокси.
   cy.intercept({ url: "/**" }, (req) => {
-    req.headers["x-forwarded-for"] = CLIENT_IP;
+    req.headers["x-forwarded-for"] = clientIp;
   });
-}
+});
 
 /** Кнопка формы, которую React уже подхватил: клик по голой разметке теряется. */
 function hydrated(selector: string) {
@@ -41,6 +56,7 @@ function register(email: string) {
   cy.get('input[name="password"]').type(PASSWORD);
   hydrated('form button[type="submit"]').click();
   cy.location("search").should("eq", "?registered=true");
+  cy.clearCookies();
 }
 
 /** Вход прямым запросом на адрес библиотеки, как это сделал бы скрипт подбора. */
@@ -52,7 +68,7 @@ function directLogin(email: string, password: string) {
       form: true,
       followRedirect: false,
       failOnStatusCode: false,
-      headers: { "x-forwarded-for": CLIENT_IP },
+      headers: { "x-forwarded-for": clientIp },
       body: { csrfToken: body.csrfToken, email, password },
     })
   );
@@ -61,21 +77,20 @@ function directLogin(email: string, password: string) {
 const locationOf = (response: Cypress.Response<unknown>) =>
   String(response.headers.location ?? response.redirectedToUrl ?? "");
 
-describe("Лимит входа по паролю", () => {
-  before(() => {
-    register(victim);
-    cy.clearCookies();
-    register(neighbour);
-    cy.clearCookies();
-  });
+/** Пять неудач прямым запросом — пара «адрес + почта» входит в лимит. */
+function exhaustLoginLimit(email: string) {
+  for (let i = 0; i < 5; i++) {
+    directLogin(email, `wrong-${i}`).then((response) => {
+      expect(locationOf(response)).to.contain("error=CredentialsSignin");
+      expect(locationOf(response)).not.to.contain("rate_limited");
+    });
+  }
+}
 
+describe("Лимит входа по паролю", () => {
   it("прямой запрос мимо формы упирается в тот же лимит", () => {
-    for (let i = 0; i < 5; i++) {
-      directLogin(victim, `wrong-${i}`).then((response) => {
-        expect(locationOf(response)).to.contain("error=CredentialsSignin");
-        expect(locationOf(response)).not.to.contain("rate_limited");
-      });
-    }
+    register(victim);
+    exhaustLoginLimit(victim);
 
     // Шестая — отказ по лимиту, даже с верным паролем.
     directLogin(victim, PASSWORD).then((response) => {
@@ -84,7 +99,11 @@ describe("Лимит входа по паролю", () => {
   });
 
   it("форма показывает «Слишком много попыток», а не «неверный пароль»", () => {
-    behindProxy();
+    register(victim);
+    // Счётчик наполняет сам тест: вход через форму и прямые запросы видят
+    // одну пару «адрес + почта», но зависеть от первого теста здесь нечему.
+    exhaustLoginLimit(victim);
+
     cy.visit("/login");
     cy.get('input[name="email"]').type(victim);
     cy.get('input[name="password"]').type(PASSWORD);
@@ -95,7 +114,11 @@ describe("Лимит входа по паролю", () => {
   });
 
   it("сосед за тем же адресом со своей почтой входит", () => {
-    behindProxy();
+    register(victim);
+    register(neighbour);
+    // Блокирует одну пару «адрес + почта» — вход соседней почты не ограничивает.
+    exhaustLoginLimit(victim);
+
     cy.visit("/login");
     cy.get('input[name="email"]').type(neighbour);
     cy.get('input[name="password"]').type(PASSWORD);
@@ -104,3 +127,8 @@ describe("Лимит входа по паролю", () => {
     cy.location("pathname").should("eq", "/profile");
   });
 });
+
+// Спека — модуль: иначе её верхний уровень сливается с другими спеками в один
+// глобальный файл, и проверка типов (cypress/tsconfig.json) ругается на одноимённые
+// PASSWORD/uniqueEmail/hydrated из соседних спек (#229).
+export {};
