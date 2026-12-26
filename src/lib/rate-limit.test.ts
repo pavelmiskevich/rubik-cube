@@ -10,6 +10,7 @@ const headers = jest.fn();
 jest.mock("next/headers", () => ({ headers: () => headers() }));
 
 let rateLimit: typeof import("./rate-limit").rateLimit;
+let rateLimitAll: typeof import("./rate-limit").rateLimitAll;
 let getClientIp: typeof import("./rate-limit").getClientIp;
 let checkLimit: typeof import("./rate-limit").checkLimit;
 let recordFailure: typeof import("./rate-limit").recordFailure;
@@ -24,7 +25,8 @@ beforeEach(async () => {
   delete (globalThis as { rateLimitBuckets?: unknown }).rateLimitBuckets;
   jest.useFakeTimers({ now: new Date("2026-01-01T00:00:00Z") });
   headers.mockReset();
-  ({ rateLimit, getClientIp, checkLimit, recordFailure, resetLimit } = await import("./rate-limit"));
+  ({ rateLimit, rateLimitAll, getClientIp, checkLimit, recordFailure, resetLimit } =
+    await import("./rate-limit"));
 });
 
 afterEach(() => {
@@ -104,6 +106,44 @@ describe("rateLimit", () => {
     const fresh = Array.from({ length: opts.limit + 1 }, () => rateLimit("new", opts).allowed);
     expect(fresh).toEqual([true, true, true, false]);
     expect(rateLimit("old:0", opts).allowed).toBe(true);
+  });
+});
+
+describe("rateLimitAll: несколько окон без взаимного сжигания (#223)", () => {
+  const windows = [
+    { key: "short", limit: 2, windowMs: 10_000 },
+    { key: "long", limit: 3, windowMs: WINDOW },
+  ];
+
+  it("разрешённый вызов тратит оба окна", () => {
+    expect(rateLimitAll(windows)).toEqual({ allowed: true, retryAfterMs: 0 });
+
+    expect(checkLimit("short", { limit: 1 }).allowed).toBe(false);
+    expect(checkLimit("long", { limit: 1 }).allowed).toBe(false);
+  });
+
+  it("отказ короткого окна не тратит длинное", () => {
+    rateLimitAll(windows);
+    rateLimitAll(windows);
+
+    expect(rateLimitAll(windows)).toEqual({ allowed: false, retryAfterMs: 10_000 });
+    expect(rateLimitAll(windows)).toEqual({ allowed: false, retryAfterMs: 10_000 });
+
+    // Короткое окно сгорело: длинному ещё хватает на третью трату — отказы
+    // выше его квоту не сожгли.
+    jest.advanceTimersByTime(10_000);
+    expect(rateLimitAll(windows).allowed).toBe(true);
+    expect(rateLimitAll(windows)).toEqual({ allowed: false, retryAfterMs: WINDOW - 10_000 });
+  });
+
+  it("отказ возвращает максимальный остаток среди отказавших окон", () => {
+    const both = [
+      { key: "a", limit: 1, windowMs: 10_000 },
+      { key: "b", limit: 1, windowMs: WINDOW },
+    ];
+    rateLimitAll(both);
+
+    expect(rateLimitAll(both)).toEqual({ allowed: false, retryAfterMs: WINDOW });
   });
 });
 

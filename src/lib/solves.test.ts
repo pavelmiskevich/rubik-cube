@@ -88,6 +88,16 @@ describe("getSolvesForUser", () => {
     });
   });
 
+  it("порядок выдачи стабилен и при одинаковом createdAt (#223)", async () => {
+    findMany.mockResolvedValue(rows);
+
+    await getSolvesForUser("user-1");
+
+    // Без вторичной сортировки Postgres на совпавшей миллисекунде может
+    // переставить строки после правки любой из них — и окно Ao5/Ao12 сдвинется.
+    expect(findMany.mock.calls[0][0].orderBy).toEqual([{ createdAt: "desc" }, { id: "desc" }]);
+  });
+
   it("недоступная база даёт пустую историю, а не пятисотку", async () => {
     findMany.mockRejectedValue(new Error("connection refused"));
 

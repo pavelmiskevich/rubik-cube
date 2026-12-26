@@ -55,7 +55,7 @@ export async function getSolvesForUser(
   try {
     const rows = await prisma.solve.findMany({
       where: solveWhere(userId, filter),
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit,
       select: { id: true, timeMs: true, isDNF: true, isPlusTwo: true, createdAt: true },
     });
