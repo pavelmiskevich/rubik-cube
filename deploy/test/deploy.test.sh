@@ -36,8 +36,12 @@ registry=""
 cleanup() {
   if [[ -f "$app/image.env" ]]; then compose down -v --remove-orphans >/dev/null 2>&1 || true; fi
   docker rm -f "$registry_name" >/dev/null 2>&1 || true
+  # По ID, а не по Repository:Tag: осиротевшие <none>-образы иначе не удаляются
+  # и остаются на хосте после красного прогона (#218).
   if [[ -n "$registry" ]]; then
-    docker images "$registry/rubik-cube" --format '{{.Repository}}:{{.Tag}}' \
+    docker images "$registry/rubik-cube" --format '{{.ID}}' \
+      | xargs -r docker image rm -f >/dev/null 2>&1 || true
+    docker images "$registry/other-project" --format '{{.ID}}' \
       | xargs -r docker image rm -f >/dev/null 2>&1 || true
   fi
   rm -rf "$work"
@@ -46,6 +50,7 @@ trap cleanup EXIT
 
 sha_of() { printf '%040d' 0 | tr 0 "$1"; }
 A=$(sha_of a) B=$(sha_of b) C=$(sha_of c) D=$(sha_of d) L=$(sha_of e) MISSING=$(sha_of f)
+E=$(sha_of 1) H=$(sha_of 2)
 
 # Код выхода — в $status, вывод (stdout и stderr) — в $out.
 deploy() {
@@ -200,10 +205,128 @@ sleep 1
 deploy "$B"
 kill "$holder"
 wait "$holder" 2>/dev/null || true
+# flock(1) из busybox fork-ит команду, а не подменяет себя: kill владельца
+# не всегда догоняет sleep, и блокировка висела бы до конца его сна. Ждём
+# фактического освобождения — следующие сценарии не зависят от реализации.
+for _ in $(seq 1 40); do flock -n "$app" true 2>/dev/null && break; sleep 1; done
+flock -n "$app" true 2>/dev/null || fail "блокировка $app не освободилась"
 [[ $status -ne 0 ]] || fail "вторая выкладка поверх идущей не отвергнута"
 grep -q "Выкладка уже идёт" <<< "$out" || fail "нет сообщения о блокировке"
 [[ "$(tag_in_file)" == "$L" ]] || fail "отвергнутая выкладка поменяла image.env"
 ok "вторая выкладка поверх идущей отвергнута, блокировка — на каталоге проекта"
+
+echo "Осиротевшие <none>-образы"
+# Перезапуск выкладки или откат через workflow_dispatch пересобирает образы с
+# новым digest. Прежний локальный образ остаётся под адресом проекта с тегом
+# <none>: он держится за digest-ссылку. Удалить его как "$IMAGE:<none>"
+# нельзя — invalid reference format, и гигабайты висели на диске вечно (#218).
+# На сервере это состояние возникает после скачивания переразмеченного тега,
+# но по-разному: overlay2 (обычный docker на сервере) сохраняет прежнюю
+# digest-ссылку, а containerd (раннеры GitHub Actions) — выбрасывает старый
+# образ. Поэтому на поведение хранилища не полагаемся: переразмечаем тег в
+# реестре и явно тянем прежний digest — адрес проекта с тегом <none>
+# получается при любом хранилище.
+docker build -q -t "$registry/rubik-cube:orphan" - >/dev/null <<'EOF'
+FROM busybox:1.36.1
+RUN touch /orphan
+EOF
+old_digest=$(docker push "$registry/rubik-cube:orphan" | sed -n 's/.*digest: \(sha256:[0-9a-f]*\).*/\1/p')
+[[ -n "$old_digest" ]] || fail "push не выдал digest прежней сборки"
+docker pull -q "$registry/rubik-cube:orphan" >/dev/null
+orphan=$(docker images -q "$registry/rubik-cube:orphan")  # ID прежней сборки — он и осиротеет
+docker build -q -t "$registry/rubik-cube:orphan" - >/dev/null <<'EOF'
+FROM busybox:1.36.1
+RUN touch /new-digest
+EOF
+docker push -q "$registry/rubik-cube:orphan" >/dev/null
+docker pull -q "$registry/rubik-cube:orphan" >/dev/null
+docker pull -q "$registry/rubik-cube@$old_digest" >/dev/null  # осиротевший: digest-ссылка, тег <none>
+# Висящий <none>-образ чужого проекта скрипт трогать не должен: та же
+# переразметка тега с явным pull прежнего digest, что выше, только в адресе
+# другого проекта. Через rmi тега не делаем: overlay2 при удалении тега
+# снимает и digest-ссылку, образ исчезает сам, и проверка превратилась бы
+# в проверку поведения хранилища.
+stray=$(docker build -q -t "$registry/other-project:keep" - <<'EOF'
+FROM busybox:1.36.1
+RUN touch /stray-old
+EOF
+)
+stray_digest=$(docker push "$registry/other-project:keep" | sed -n 's/.*digest: \(sha256:[0-9a-f]*\).*/\1/p')
+docker pull -q "$registry/other-project:keep" >/dev/null
+docker build -q -t "$registry/other-project:keep" - >/dev/null <<'EOF'
+FROM busybox:1.36.1
+RUN touch /stray-new
+EOF
+docker push -q "$registry/other-project:keep" >/dev/null
+docker pull -q "$registry/other-project:keep" >/dev/null
+docker pull -q "$registry/other-project@$stray_digest" >/dev/null  # осиротевший чужой: тег <none>
+grep -qx '<none>' < <(docker images "$registry/rubik-cube" --format '{{.Tag}}') \
+  || fail "стенд не создал <none>-образ проекта — сценарий ни о чём"
+build_app "$E" E ok; build_migrate "$E" E 0
+deploy "$E"
+[[ $status -eq 0 ]] || fail "выкладка E упала (код $status)"
+[[ "$(served)" == "ok E" ]] || fail "отвечает не E: $(served)"
+docker image inspect "$orphan" >/dev/null 2>&1 \
+  && fail "осиротевший <none>-образ проекта остался на диске"
+docker image inspect "$stray" >/dev/null 2>&1 \
+  || fail "выкладка удалила чужой <none>-образ"
+tags=$(docker images "$registry/rubik-cube" --format '{{.Tag}}' | sort | tr '\n' ' ')
+expected=$(printf '%s\n' "$E" "migrate-$E" "$L" "migrate-$L" | sort | tr '\n' ' ')
+[[ "$tags" == "$expected" ]] || fail "после выкладки E остались образы: $tags"
+ok "<none> проекта удалён, чужой образ и прежний L на месте"
+
+echo "Повторная выкладка того же SHA"
+# Главный сценарий #218 через workflow_dispatch: текущий релиз выкладывается
+# повторно (previous == sha), образы пересобираются с новым digest, а прежний
+# локальный образ остаётся <none>. Очистка <none> обязана срабатывать и здесь,
+# но именованные теги текущего E и прежнего L при этом сохраняться.
+docker build -q -t "$registry/rubik-cube:orphan2" - >/dev/null <<'EOF'
+FROM busybox:1.36.1
+RUN touch /orphan2
+EOF
+orphan2_digest=$(docker push "$registry/rubik-cube:orphan2" | sed -n 's/.*digest: \(sha256:[0-9a-f]*\).*/\1/p')
+[[ -n "$orphan2_digest" ]] || fail "push не выдал digest прежней сборки orphan2"
+docker pull -q "$registry/rubik-cube:orphan2" >/dev/null
+orphan2=$(docker images -q "$registry/rubik-cube:orphan2")
+docker build -q -t "$registry/rubik-cube:orphan2" - >/dev/null <<'EOF'
+FROM busybox:1.36.1
+RUN touch /new-digest2
+EOF
+docker push -q "$registry/rubik-cube:orphan2" >/dev/null
+docker pull -q "$registry/rubik-cube:orphan2" >/dev/null
+docker pull -q "$registry/rubik-cube@$orphan2_digest" >/dev/null
+grep -qx '<none>' < <(docker images "$registry/rubik-cube" --format '{{.Tag}}') \
+  || fail "стенд не создал <none>-образ проекта для повторной выкладки"
+deploy "$E"
+[[ $status -eq 0 ]] || fail "повторная выкладка E упала (код $status)"
+[[ "$(served)" == "ok E" ]] || fail "после повторной выкладки отвечает не E: $(served)"
+docker image inspect "$orphan2" >/dev/null 2>&1 \
+  && fail "осиротевший <none>-образ проекта остался при повторной выкладке того же SHA"
+docker image inspect "$stray" >/dev/null 2>&1 \
+  || fail "повторная выкладка удалила чужой <none>-образ"
+for keep_tag in "$E" "migrate-$E" "$L" "migrate-$L"; do
+  docker image inspect "$registry/rubik-cube:$keep_tag" >/dev/null 2>&1 \
+    || fail "повторная выкладка E потеряла именованный тег $keep_tag"
+done
+ok "при previous == sha: <none> проекта удалён, теги E и прежнего L сохранены"
+
+echo "Сбой первой выкладки"
+# image.env нет совсем — так выглядит первая выкладка нового каталога. Если
+# приложение не поднялось, откатывать не на чего, но тег в image.env уже
+# записан шагом 3: оставив файл, следующий запуск принял бы непроверившийся
+# SHA за прежнюю версию и полезл бы на него откатываться (#218).
+mv "$app/image.env" "$work/image.env.hidden"
+build_app "$H" H hung; build_migrate "$H" H 0
+deploy "$H"
+[[ $status -ne 0 ]] || fail "первая выкладка неответившего приложения прошла"
+grep -q "Откатываться не на что" <<< "$out" || fail "нет сообщения, что откатывать не на что"
+[[ ! -f "$app/image.env" ]] || fail "сбой первой выкладки оставил image.env с битым SHA"
+ok "сбой первой выкладки: image.env удалён, битого SHA не осталось"
+deploy "$E"
+[[ $status -eq 0 ]] || fail "следующая выкладка после сбоя первой упала (код $status)"
+[[ "$(tag_in_file)" == "$E" ]] || fail "в image.env не E"
+[[ "$(served)" == "ok E" ]] || fail "после сбоя первой отвечает не E: $(served)"
+ok "следующая выкладка поднимает приложение с чистого image.env"
 
 out=""
 echo "Пройдено проверок: $passed"
