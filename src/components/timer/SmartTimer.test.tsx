@@ -418,3 +418,42 @@ describe("SmartTimer: отказ привязан к попытке (#207)", () 
     );
   });
 });
+
+/*
+  #179: saveSolve отклоняет recorded <= 0 как «случайное касание, а не
+  результат», но локальная история жила без этой проверки: касание короче
+  сотой добавляло фиктивную 0.00 в живые Ao5/Ao12 и красило сохранение.
+*/
+describe("SmartTimer: касание короче сотой — не сборка (#179)", () => {
+  it("замер < 10 мс остаётся на экране как 0.00, но не уходит в историю и в базу", async () => {
+    const onSolve = jest.fn();
+    render(<SmartTimer onSolve={onSolve} />);
+
+    fireEvent.pointerDown(timer());
+    fireEvent.pointerUp(timer());
+    expect(state()).toBe("RUNNING");
+
+    now += 4.5; // случайное двойное нажатие: меньше сотой
+    fireEvent.pointerDown(timer());
+    // Показ и переход в STOPPED сохраняются — человек видел этот экран.
+    expect(state()).toBe("STOPPED");
+    expect(shown()).toBe("0.00");
+
+    fireEvent.pointerUp(timer());
+    await flush();
+
+    expect(onSolve).not.toHaveBeenCalled();
+    expect(saveSolveMock).not.toHaveBeenCalled();
+
+    // Номер замера не потрачен: следующая настоящая сборка идёт первой.
+    fireEvent.pointerDown(timer());
+    fireEvent.pointerUp(timer());
+    now += 5_000;
+    fireEvent.pointerDown(timer());
+    await flush();
+
+    expect(onSolve.mock.calls).toEqual([[5000, 1]]);
+    expect(saveSolveMock).toHaveBeenCalledTimes(1);
+    expect(saveSolveMock).toHaveBeenCalledWith(5000, "", undefined);
+  });
+});
