@@ -1,34 +1,36 @@
 "use client";
 
 import { useState } from "react";
-import { loginUser } from "@/actions/auth";
-import { signIn } from "next-auth/react";
+import { signIn, getSession } from "next-auth/react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useSearchParams, useRouter } from "next/navigation";
 import Button from "@/components/ui/Button";
 import Card from "@/components/ui/Card";
 import Field from "@/components/ui/Field";
-import { EMAIL_MAX_LENGTH } from "@/lib/credentialLimits";
+import { EMAIL_MAX_LENGTH, LOGIN_RATE_LIMITED } from "@/lib/credentialLimits";
 
 /**
  * Действие входа отвечает не всегда: соединение может быть сброшено, сайт —
- * кратковременно недоступен. Без catch исключение из действия уходит в React,
- * кнопка навсегда остаётся «Загрузка...», а без границы ошибок роняется и вся
+ * кратковременно недоступен. Без catch исключение уходит в React, кнопка
+ * навсегда остаётся «Загрузка...», а без границы ошибок роняется и вся
  * страница (#137).
  */
 const NETWORK_ERROR = "Не получилось связаться с сайтом, попробуйте ещё раз";
 
-/**
- * Успешный signIn завершается служебной ошибкой NEXT_REDIRECT: на странице её
- * ловит роутер и уходит по адресу. Это не сбой, и форма её глотать не вправе —
- * иначе пользователь останется на входе.
- */
-function isRedirectError(error: unknown): boolean {
-  const digest = (error as { digest?: unknown } | null)?.digest;
-  return typeof digest === "string" && digest.startsWith("NEXT_REDIRECT;");
-}
+/** Общее сообщение для сбоев входа, не связанных с учётными данными. */
+const GENERIC_ERROR = "Что-то пошло не так";
 
-/** `google` — подключён ли провайдер Google; решает сервер (#124). */
+/**
+ * `google` — подключён ли провайдер Google; решает сервер (#124).
+ *
+ * Вход — клиентским signIn (#213), как выход в #104. Серверное действие
+ * ставило cookie и делало мягкий переход через NEXT_REDIRECT, но
+ * SessionProvider — он живёт в RootLayout — об входе не узнавал, и шапка
+ * до полной перезагрузки показывала «Войти / Регистрация». Клиентский
+ * signIn с redirect:false обновляет провайдер этой вкладки, getSession
+ * сообщает вход остальным вкладкам через BroadcastChannel, router — мягкий
+ * переход на профиль без перезагрузки.
+ */
 export default function LoginForm({ google }: { google: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -40,18 +42,50 @@ export default function LoginForm({ google }: { google: boolean }) {
   */
   const [email, setEmail] = useState("");
   const searchParams = useSearchParams();
+  const router = useRouter();
   const registered = searchParams.get("registered");
 
   async function handleSubmit(formData: FormData) {
     setLoading(true);
     setError(null);
+    const email = String(formData.get("email") ?? "").trim().toLowerCase();
+    const password = String(formData.get("password") ?? "");
     try {
-      const res = await loginUser(formData);
+      const res = await signIn("credentials", {
+        email,
+        password,
+        redirectTo: "/profile",
+        redirect: false,
+      });
+      // Отказ callback'а приходит кодом 200, его признаки — в полях ответа:
+      // при отказе библиотека обнуляет url, код отказа лежит в code.
+      // Неверные данные и лимит подбора приходят как CredentialsSignin
+      // (#101); прочие коды (Configuration при сбое внутри проверки,
+      // CallbackRouteError, AccessDenied) — сбой сервера, а не пароль.
       if (res?.error) {
-        setError(res.error);
+        if (res.error === "CredentialsSignin") {
+          setError(
+            res.code === LOGIN_RATE_LIMITED
+              ? "Слишком много попыток. Попробуйте позже."
+              : "Неверный email или пароль"
+          );
+        } else {
+          setError(GENERIC_ERROR);
+        }
+        return;
       }
-    } catch (caught) {
-      if (isRedirectError(caught)) throw caught;
+      // signIn может вернуться пустым (отказ списка провайдеров) или
+      // неуспешным без поля error — это не успешный вход.
+      if (!res || !res.ok) {
+        setError(GENERIC_ERROR);
+        return;
+      }
+      // signIn обновляет только свою вкладку; getSession поднимает сессию
+      // и остальным. Оба — до перехода, чтобы шапка сменилась на /profile
+      // уже вошедшей.
+      await getSession();
+      router.push("/profile");
+    } catch {
       setError(NETWORK_ERROR);
     } finally {
       setLoading(false);

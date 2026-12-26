@@ -7,64 +7,80 @@
   подключён (#124). Без ключей кнопка вела на страницу ошибки Google. Сквозной
   тест этого не увидит: в CI ключи заданы заглушками.
 
-  Вторая группа проверок (#137): действие входа не всегда отвечает — соединение
-  сброшено, сайт кратковременно недоступен. Исключение из действия не должно
-  оставлять форму с залипшей кнопкой «Загрузка...». Но служебную ошибку
-  NEXT_REDIRECT на успешном входе форма глотать не вправе: на странице её
-  ловит AppRouter на window 'error'/'unhandledrejection' и уходит по адресу,
-  для этого она должна дойти до React из обработчика.
+  Сетевая стойкость (#137): вход не всегда отвечает — соединение сброшено,
+  сайт кратковременно недоступен. Исключение не должно оставлять форму с
+  залипшей кнопкой «Загрузка...».
+
+  Вход — клиентским signIn, как выход в #104 (#213). Серверное действие с
+  мягким переходом не сообщало SessionProvider о входе, и шапка до полной
+  перезагрузки показывала «Войти / Регистрация». Значит форма обязана:
+   - войти без перезагрузки (signIn с redirect:false обновляет провайдер);
+   - сообщить другим вкладкам (getSession рассылает вход по BroadcastChannel);
+   - уйти на /profile мягкой навигацией.
+  Отказ приходит кодом 200, его признаки — в полях ответа error и code
+  (url библиотека при отказе обнуляет): по коду rate_limited форма отличает
+  лимит подбора (#101) от неверных данных.
 */
 
-import { Component, type ReactNode } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-/*
-  Граница ошибок для проверки, что служебный NEXT_REDIRECT долетает из формы
-  наверх: в приложении его перехватывает роутер, в тесте роль роутера — эта
-  граница, показывающая digest пойманной ошибки.
-*/
-class CatchBoundary extends Component<{ children: ReactNode }, { digest: string | null }> {
-  state: { digest: string | null } = { digest: null };
-
-  static getDerivedStateFromError(error: unknown) {
-    const digest = (error as { digest?: unknown } | null)?.digest;
-    return { digest: typeof digest === "string" ? digest : String(error) };
-  }
-
-  render() {
-    if (this.state.digest !== null) {
-      return <p data-testid="caught">{this.state.digest}</p>;
-    }
-    return this.props.children;
-  }
-}
-
 const signIn = jest.fn();
-const loginUser = jest.fn();
+const getSession = jest.fn();
+const push = jest.fn();
 
-jest.mock("next-auth/react", () => ({ signIn: (...args: unknown[]) => signIn(...args) }));
-jest.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams() }));
-jest.mock("@/actions/auth", () => ({ loginUser: (...args: unknown[]) => loginUser(...args) }));
-// Модуль создаёт TextEncoder при загрузке, а в jsdom его нет; форме нужна
-// только эта константа.
-jest.mock("@/lib/credentialLimits", () => ({ EMAIL_MAX_LENGTH: 254 }));
+jest.mock("next-auth/react", () => ({
+  signIn: (...args: unknown[]) => signIn(...args),
+  getSession: (...args: unknown[]) => getSession(...args),
+}));
+jest.mock("next/navigation", () => ({
+  useSearchParams: () => new URLSearchParams(),
+  useRouter: () => ({ push }),
+}));
 
 import LoginForm from "./LoginForm";
+import { LOGIN_RATE_LIMITED } from "@/lib/credentialLimits";
+
+/*
+  Под полной нагрузкой (несколько jsdom-наборов параллельно) ввод userEvent
+  и микротask'и формы не успевают в базовые 5 с — то же, что описано в
+  TECHDEBT 12. Набор набором, но залипать здесь нечему: 15 с с запасом.
+*/
+jest.setTimeout(15000);
 
 const googleButton = () => screen.queryByRole("button", { name: "Войти через Google" });
 
 const NETWORK_ERROR = "Не получилось связаться с сайтом, попробуйте ещё раз";
+const TOO_MANY_ATTEMPTS = "Слишком много попыток. Попробуйте позже.";
+const GENERIC_ERROR = "Что-то пошло не так";
 
-async function fillAndSubmit() {
+/** Так клиент видит успешный callback: в разобранном адресе ошибки нет. */
+const SIGNED_IN = {
+  error: undefined,
+  code: undefined,
+  status: 200,
+  ok: true,
+  url: "http://localhost/profile",
+};
+
+/** Отказ: callback отвечает 200, а ошибка и её код — отдельными полями (url обнулён). */
+const refused = (code: string) => ({
+  error: "CredentialsSignin",
+  code,
+  status: 200,
+  ok: true,
+  url: null,
+});
+
+async function fillAndSubmit(email = "ivan@example.com", password = "secret123") {
   const user = userEvent.setup();
-  await user.type(screen.getByLabelText("Электронная почта"), "a@b.by");
-  await user.type(screen.getByLabelText("Пароль"), "secret123");
+  await user.type(screen.getByLabelText("Электронная почта"), email);
+  await user.type(screen.getByLabelText("Пароль"), password);
   await user.click(screen.getByRole("button", { name: "Войти" }));
 }
 
 describe("LoginForm: вход через Google", () => {
-  beforeEach(() => signIn.mockClear());
+  beforeEach(() => signIn.mockReset());
 
   it("без провайдера кнопки и разделителя нет", () => {
     render(<LoginForm google={false} />);
@@ -74,7 +90,7 @@ describe("LoginForm: вход через Google", () => {
     expect(screen.getByRole("button", { name: "Войти" })).toBeTruthy();
   });
 
-  it("с провайдером кнопка есть и ведёт во вход через Google", async () => {
+  it("с провайдером кнопка есть и зовёт signIn google", async () => {
     render(<LoginForm google />);
 
     expect(screen.getByText("Или")).toBeTruthy();
@@ -83,52 +99,151 @@ describe("LoginForm: вход через Google", () => {
   });
 });
 
-describe("LoginForm: действие входа не ответило (#137)", () => {
-  beforeEach(() => loginUser.mockReset());
+describe("LoginForm: вход почтой и паролем (#213)", () => {
+  beforeEach(() => {
+    signIn.mockReset();
+    getSession.mockReset();
+    push.mockReset();
+  });
 
-  it("соединение сброшено — русское сообщение и кнопка снова активна", async () => {
-    loginUser.mockRejectedValue(new TypeError("Failed to fetch"));
+  it("успех: переход на профиль без перезагрузки, другие вкладки уведомлены", async () => {
+    signIn.mockResolvedValue(SIGNED_IN);
+    getSession.mockResolvedValue(null);
+    render(<LoginForm google={false} />);
+    await fillAndSubmit();
+
+    expect(signIn).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(signIn).toHaveBeenCalledWith(
+        "credentials",
+        expect.objectContaining({
+          email: "ivan@example.com",
+          password: "secret123",
+          redirect: false,
+        })
+      )
+    );
+    // signIn обновляет только свою вкладку — о входе сообщает getSession.
+    await waitFor(() => expect(getSession).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/profile"));
+    expect(screen.queryByRole("alert")).toBeNull();
+    // Кнопка отпущена: залипшей «Загрузка...» быть не должно.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Войти" })).toHaveProperty("disabled", false)
+    );
+  });
+
+  it("почта нормализуется, пароль уходит как есть", async () => {
+    signIn.mockResolvedValue(SIGNED_IN);
+    getSession.mockResolvedValue(null);
+    render(<LoginForm google={false} />);
+    await fillAndSubmit("  Ivan@Example.COM ", " Secret1 ");
+
+    await waitFor(() =>
+      expect(signIn).toHaveBeenCalledWith(
+        "credentials",
+        expect.objectContaining({ email: "ivan@example.com", password: " Secret1 " })
+      )
+    );
+  });
+
+  it("отказ по лимиту (код rate_limited) — «Слишком много попыток», входа нет", async () => {
+    signIn.mockResolvedValue(refused(LOGIN_RATE_LIMITED));
+    render(<LoginForm google={false} />);
+    await fillAndSubmit();
+
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(TOO_MANY_ATTEMPTS));
+    expect(push).not.toHaveBeenCalled();
+    expect(getSession).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Войти" })).toHaveProperty("disabled", false);
+  });
+
+  it("неверные учётные данные — одно сообщение и для адреса, и для пароля", async () => {
+    signIn.mockResolvedValue(refused("credentials"));
+    render(<LoginForm google={false} />);
+    await fillAndSubmit();
+
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toBe("Неверный email или пароль")
+    );
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it("прочая ошибка входа — общее сообщение, а не неверный пароль", async () => {
+    // Сбой внутри проверки учётных данных библиотека показывает кодом
+    // Configuration без кода лимита; показывать его неверным паролем нельзя.
+    signIn.mockResolvedValue({
+      error: "Configuration",
+      code: undefined,
+      status: 200,
+      ok: true,
+      url: null,
+    });
+    render(<LoginForm google={false} />);
+    await fillAndSubmit();
+
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(GENERIC_ERROR));
+    expect(push).not.toHaveBeenCalled();
+    expect(getSession).not.toHaveBeenCalled();
+  });
+
+  it("ошибка CallbackRouteError — тоже общее сообщение", async () => {
+    signIn.mockResolvedValue({
+      error: "CallbackRouteError",
+      code: undefined,
+      status: 200,
+      ok: true,
+      url: null,
+    });
+    render(<LoginForm google={false} />);
+    await fillAndSubmit();
+
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(GENERIC_ERROR));
+    expect(push).not.toHaveBeenCalled();
+    expect(getSession).not.toHaveBeenCalled();
+  });
+
+  it("signIn вернул undefined — общее сообщение и без перехода на профиль", async () => {
+    signIn.mockResolvedValue(undefined);
+    render(<LoginForm google={false} />);
+    await fillAndSubmit();
+
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(GENERIC_ERROR));
+    expect(push).not.toHaveBeenCalled();
+    expect(getSession).not.toHaveBeenCalled();
+  });
+
+  it("signIn вернул ok:false без ошибки — общее сообщение и без перехода", async () => {
+    signIn.mockResolvedValue({ ok: false, error: undefined, status: 500, url: null });
+    render(<LoginForm google={false} />);
+    await fillAndSubmit();
+
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(GENERIC_ERROR));
+    expect(push).not.toHaveBeenCalled();
+    expect(getSession).not.toHaveBeenCalled();
+  });
+
+  it("соединение сброшено — русское сообщение и кнопка снова активна (#137)", async () => {
+    signIn.mockRejectedValue(new TypeError("Failed to fetch"));
     render(<LoginForm google={false} />);
     await fillAndSubmit();
 
     await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(NETWORK_ERROR));
-    expect(screen.getByRole("button", { name: "Войти", disabled: false })).toBeTruthy();
-  });
-
-  it("служебное перенаправление после входа — не ошибка", async () => {
-    // Так на клиентской стороне выглядит успешно завершившийся signIn: ошибка
-    // NEXT_REDIRECT долетает из действия, и роутер уходит по нему на /profile.
-    // Выше формы в тесте — граница ошибок, подменяющая перехват роутера: она
-    // обязана увидеть служебную ошибку, а форма при этом молчит (без alert).
-    const redirectError = Object.assign(new Error("NEXT_REDIRECT"), {
-      digest: "NEXT_REDIRECT;replace;/profile;307;",
-    });
-    loginUser.mockRejectedValue(redirectError);
-    const logged = jest.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      render(
-        <CatchBoundary>
-          <LoginForm google={false} />
-        </CatchBoundary>,
-      );
-      await fillAndSubmit();
-
-      await waitFor(() =>
-        expect(screen.getByTestId("caught").textContent).toBe("NEXT_REDIRECT;replace;/profile;307;"),
-      );
-      expect(screen.queryByRole("alert")).toBeNull();
-    } finally {
-      logged.mockRestore();
-    }
+    expect(push).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Войти" })).toHaveProperty("disabled", false);
   });
 });
 
 describe("LoginForm: поля после сбоя (#204)", () => {
-  beforeEach(() => loginUser.mockReset());
+  beforeEach(() => {
+    signIn.mockReset();
+    getSession.mockReset();
+    push.mockReset();
+  });
 
   it("сбой — почту сохраняем, пароль просим ввести заново, повтор проходит", async () => {
-    // Сетевой сбой: действие отклонено, форма остаётся открытой с сообщением.
-    loginUser.mockRejectedValue(new TypeError("Failed to fetch"));
+    // Сетевой сбой: signIn отклонён, форма остаётся открытой с сообщением.
+    signIn.mockRejectedValue(new TypeError("Failed to fetch"));
     const { container } = render(<LoginForm google={false} />);
     await fillAndSubmit();
     await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(NETWORK_ERROR));
@@ -138,7 +253,7 @@ describe("LoginForm: поля после сбоя (#204)", () => {
     // повторном вводе говорим прямо.
     const email = screen.getByLabelText("Электронная почта") as HTMLInputElement;
     const password = screen.getByLabelText("Пароль") as HTMLInputElement;
-    expect(email.value).toBe("a@b.by");
+    expect(email.value).toBe("ivan@example.com");
     expect(password.value).toBe("");
     expect(screen.getByText(/пароль.*заново/i)).toBeTruthy();
 
@@ -146,7 +261,7 @@ describe("LoginForm: поля после сбоя (#204)", () => {
     // change вместо type, чтобы reset не разъезжался с трекингом значений в jsdom.
     fireEvent.change(password, { target: { value: "secret123" } });
     await userEvent.click(screen.getByRole("button", { name: "Войти" }));
-    await waitFor(() => expect(loginUser).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(signIn).toHaveBeenCalledTimes(2));
     expect(container).toBeTruthy();
   });
 });

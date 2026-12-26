@@ -1,23 +1,17 @@
 /**
- * Регистрация и вход — публичные серверные действия, их дёргают с любым
- * содержимым формы и с любой частотой. Тесты закрепляют, что форма не
- * выдаёт, занят ли адрес, что поля проверяются до записи, и что попытки с
- * одного адреса ограничены. Лимит входа живёт в authorize (#101) и закреплён
- * в src/auth.test.ts; здесь — только то, как форма показывает его отказ. Ограничитель настоящий — подменены только
+ * Регистрация — публичное серверное действие, его дёргают с любым содержимым
+ * формы и с любой частотой. Тесты закрепляют, что форма не выдаёт, занят ли
+ * адрес, что поля проверяются до записи, и что попытки с одного адреса
+ * ограничены. Вход с #213 делает сама форма клиентским signIn — его тесты в
+ * src/app/login/LoginForm.test.tsx; лимит входа живёт в authorize (#101) и
+ * закреплён в src/auth.test.ts. Ограничитель настоящий — подменены только
  * заголовки запроса. Его счётчики живут в памяти модуля, поэтому каждый тест
  * приходит со своего адреса и начинает с нуля.
  */
 
 const create = jest.fn();
 const hash = jest.fn();
-const signIn = jest.fn();
 const headers = jest.fn();
-
-class MockAuthError extends Error {
-  constructor(public type: string) {
-    super(type);
-  }
-}
 
 jest.mock("@/lib/prisma", () => ({
   prisma: { user: { create: (...args: unknown[]) => create(...args) } },
@@ -26,11 +20,9 @@ jest.mock("bcryptjs", () => ({
   __esModule: true,
   default: { hash: (...args: unknown[]) => hash(...args) },
 }));
-jest.mock("@/auth", () => ({ signIn: (...args: unknown[]) => signIn(...args) }));
-jest.mock("next-auth", () => ({ AuthError: MockAuthError }));
 jest.mock("next/headers", () => ({ headers: () => headers() }));
 
-import { loginUser, registerUser } from "./auth";
+import { registerUser } from "./auth";
 
 const TOO_MANY_ATTEMPTS = "Слишком много попыток. Попробуйте позже.";
 
@@ -53,7 +45,6 @@ let testNo = 0;
 beforeEach(() => {
   create.mockReset();
   hash.mockReset();
-  signIn.mockReset();
   headers.mockReset();
   create.mockResolvedValue({});
   hash.mockResolvedValue("hashed");
@@ -207,73 +198,3 @@ describe("registerUser", () => {
   });
 });
 
-describe("loginUser", () => {
-  it("передаёт в signIn нормализованный email и пароль как есть", async () => {
-    await loginUser(form({ email: "  Ivan@Example.COM ", password: " Secret1 " }));
-
-    expect(signIn).toHaveBeenCalledWith("credentials", {
-      email: "ivan@example.com",
-      password: " Secret1 ",
-      redirectTo: "/profile",
-    });
-  });
-
-  it("без полей уходят пустые строки, а не null", async () => {
-    await loginUser(form({}));
-
-    expect(signIn).toHaveBeenCalledWith("credentials", {
-      email: "",
-      password: "",
-      redirectTo: "/profile",
-    });
-  });
-
-  it("неверные учётные данные — одно сообщение и для адреса, и для пароля", async () => {
-    signIn.mockRejectedValue(new MockAuthError("CredentialsSignin"));
-
-    const result = await loginUser(form({ email: "ivan@example.com", password: "wrong" }));
-
-    expect(result).toEqual({ error: "Неверный email или пароль" });
-  });
-
-  it("прочая ошибка входа — общее сообщение", async () => {
-    signIn.mockRejectedValue(new MockAuthError("CallbackRouteError"));
-
-    const result = await loginUser(form(valid));
-
-    expect(result).toEqual({ error: "Что-то пошло не так" });
-  });
-
-  it("управляющее исключение перенаправления пробрасывается, а не глотается", async () => {
-    const redirect = Object.assign(new Error("NEXT_REDIRECT"), { digest: "NEXT_REDIRECT;replace;/profile" });
-    signIn.mockRejectedValue(redirect);
-
-    await expect(loginUser(form(valid))).rejects.toBe(redirect);
-  });
-
-  it("отказ по лимиту (код rate_limited) — «Слишком много попыток», а не «неверный пароль»", async () => {
-    signIn.mockRejectedValue(
-      Object.assign(new MockAuthError("CredentialsSignin"), { code: "rate_limited" })
-    );
-
-    const result = await loginUser(form(valid));
-
-    expect(result).toEqual({ error: TOO_MANY_ATTEMPTS });
-  });
-
-  it("форма сама попытки не считает: лимит — в authorize, одиннадцатая доходит до signIn", async () => {
-    signIn.mockRejectedValue(new MockAuthError("CredentialsSignin"));
-    for (let i = 0; i < 11; i++) {
-      expect(await loginUser(form(valid))).toEqual({ error: "Неверный email или пароль" });
-    }
-
-    expect(signIn).toHaveBeenCalledTimes(11);
-  });
-
-  it("неудачные входы не расходуют лимит регистрации", async () => {
-    signIn.mockRejectedValue(new MockAuthError("CredentialsSignin"));
-    for (let i = 0; i < 10; i++) await loginUser(form(valid));
-
-    expect(await registerUser(form(valid))).toEqual({ success: true });
-  });
-});
