@@ -123,10 +123,13 @@ describe("getSolveLessonSlugsForUser", () => {
     expect(slugs).toEqual(["pairs", "two-look"]);
   });
 
-  it("недоступная база даёт пустой выбор — остаются «все сборки»", async () => {
+  it("недоступная база — отметка null, а не пустой выбор: сбой не должен притворяться «нет уроков» (#185)", async () => {
     groupBy.mockRejectedValue(new Error("connection refused"));
 
-    await expect(getSolveLessonSlugsForUser("user-1")).resolves.toEqual([]);
+    // Пустой массив на сбое страница читает как «уроков нет» и молча
+    // подменяет запрошенный урок «всеми сборками» — тот же дефект, что
+    // #185 чинит для списка и сводки.
+    await expect(getSolveLessonSlugsForUser("user-1")).resolves.toBeNull();
     expect(console.error).toHaveBeenCalled();
   });
 });
