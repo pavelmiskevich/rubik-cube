@@ -245,7 +245,13 @@ export default function LessonPlayer({
             <p className="text-sm text-danger" role="alert">
               Прогресс аккаунта не сохранён.
             </p>
-            <Button variant="secondary" onClick={progress.retrySave}>
+            {/* Пока повтор в полёте, кнопка не нажимаема: серия кликов
+                жрёт лимит частоты, а второй запрос тому же не нужен. */}
+            <Button
+              variant="secondary"
+              disabled={progress.saving}
+              onClick={progress.retrySave}
+            >
               Сохранить ещё раз
             </Button>
           </div>

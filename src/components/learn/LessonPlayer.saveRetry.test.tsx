@@ -216,11 +216,12 @@ describe("вошедший: ошибка записи не мешает заня
     await settle();
     expect(saveFailedNote()).toBeTruthy();
 
-    // Урок не заблокирован: человек листает шаги. Следующая запись проходит.
-    await user.click(screen.getByRole("button", { name: /^1\. / }));
+    // Урок не заблокирован: человек листает шаги. Следующая запись проходит
+    // (шаг 1 при пустом аккаунте — не запись, поэтому листаем на шаг 2).
+    await user.click(screen.getByRole("button", { name: /^2\. / }));
     await settle();
 
-    expect(currentStep()).toMatch(/^1\./);
+    expect(currentStep()).toMatch(/^2\./);
     expect(screen.getByTestId("lesson-cube")).toBeTruthy();
     expect(saveFailedNote()).toBeNull();
   });

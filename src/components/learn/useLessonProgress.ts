@@ -94,15 +94,22 @@ export function useLessonProgress({
   completed: boolean;
   /** Последняя запись вошедшего не дошла до аккаунта. У гостя всегда `false`. */
   saveFailed: boolean;
+  /** Запись в полёте: на это время повтор недоступен (#181). */
+  saving: boolean;
   /** Отправить отказанную запись ещё раз: сама по себе она не повторится. */
   retrySave: () => void;
 } {
   const saved = useSavedProgress(slug, signedIn, initial);
-  /** Последнее записанное — с ним сравнивается каждое новое состояние. */
+  /**
+   * Последняя дошедшая запись: у вошедшего — подтверждённая сервером, у
+   * гостя — записанная в localStorage. С ней сравнивается каждое новое
+   * состояние; неотвеченная отправка здесь не оседает (#181).
+   */
   const lastRef = useRef<ProgressEntry | null>(null);
   const [resumed, setResumed] = useState(false);
   const [everCompleted, setEverCompleted] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
+  const [saving, setSaving] = useState(false);
   const onResumeRef = useRef(onResume);
   /**
    * Номер отправки: запоздалый ответ вытесненной не должен ничего менять —
@@ -111,6 +118,12 @@ export function useLessonProgress({
   const seqRef = useRef(0);
   /** Что послать повторно при отказе: сама по себе эта запись не уйдёт ещё раз. */
   const failedEntryRef = useRef<ProgressEntry | null>(null);
+  /**
+   * Завершение здесь достигнуто, дошло оно до аккаунта или нет (#181): с ним
+   * переход после отказавшего завершения не теряет флаг, а «Сначала» снова
+   * пропускает запись завершения — подтверждённого-то его в аккаунте нет.
+   */
+  const achievedCompletedRef = useRef(false);
 
   useEffect(() => {
     onResumeRef.current = onResume;
@@ -121,6 +134,7 @@ export function useLessonProgress({
   useEffect(() => {
     if (saved === undefined || resumed) return;
     lastRef.current = saved;
+    achievedCompletedRef.current = Boolean(saved?.completed);
     if (saved && saved.stepIndex > 0) onResumeRef.current(saved.stepIndex);
     // Один раз за жизнь урока и в одной пачке с переходом к шагу.
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -136,11 +150,20 @@ export function useLessonProgress({
    */
   const send = useCallback(
     (entry: ProgressEntry) => {
+      // Новая попытка делает прежний отказ неактуальным: повтор устаревшей
+      // записи, ушедший поверх неотвеченного шага, откатил бы шаг в аккаунте
+      // назад (#181). До ответа повтор недоступен — кнопка заблокирована
+      // состоянием `saving`, а `retrySave` к тому же нечего слать.
+      failedEntryRef.current = null;
+      setSaving(true);
       const seq = ++seqRef.current;
       saveLessonProgress(slug, entry.stepIndex, entry.completed)
         .then((result) => {
           if (seq !== seqRef.current) return;
+          setSaving(false);
           if (result.success) {
+            // Запись дошла до аккаунта — с этого момента она базовая.
+            lastRef.current = entry;
             if (entry.completed) setEverCompleted(true);
             failedEntryRef.current = null;
             setSaveFailed(false);
@@ -152,6 +175,7 @@ export function useLessonProgress({
         })
         .catch((error: unknown) => {
           if (seq !== seqRef.current) return;
+          setSaving(false);
           console.warn("saveLessonProgress failed", error);
           failedEntryRef.current = entry;
           setSaveFailed(true);
@@ -161,17 +185,27 @@ export function useLessonProgress({
   );
 
   const retrySave = useCallback(() => {
-    if (failedEntryRef.current) send(failedEntryRef.current);
+    // Первая же попытка снимает запись с ref, так что серия кликов во время
+    // запроса отправит не больше одного запроса (#181).
+    const entry = failedEntryRef.current;
+    if (entry) send(entry);
   }, [send]);
 
   useEffect(() => {
     if (!resumed) return;
-    const next = nextProgress(lastRef.current ?? undefined, stepIndex, completed);
+    // Достигнутое завершение подмешивается к каждому новому состоянию: даже
+    // когда запись о нём не дошла, переход на другой шаг не сотрёт флаг.
+    if (completed) achievedCompletedRef.current = true;
+    const next = nextProgress(
+      lastRef.current ?? undefined,
+      stepIndex,
+      achievedCompletedRef.current || completed
+    );
     if (!next) return;
 
-    lastRef.current = next;
-
     if (!signedIn) {
+      // Гостю запись лежит под рукой — она дошла сразу, как записалась.
+      lastRef.current = next;
       setEverCompleted(next.completed);
       writeLocalProgress(browserStorage(), slug, next);
       return;
@@ -181,5 +215,5 @@ export function useLessonProgress({
     send(next);
   }, [resumed, stepIndex, completed, signedIn, slug, send]);
 
-  return { completed: everCompleted, saveFailed, retrySave };
+  return { completed: everCompleted, saveFailed, saving, retrySave };
 }
