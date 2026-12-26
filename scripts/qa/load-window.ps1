@@ -23,6 +23,10 @@ param(
 )
 $ErrorActionPreference = 'SilentlyContinue'
 $BSLASH = [string][char]92
+# CSV форматируем по InvariantCulture: -f печатает числа по CurrentCulture,
+# и при русской локали (десятичный разделитель «,») 71.5 записалось бы как
+# 71,5 — колонки CSV сдвинулись бы, и [double] в load-stats.ps1 сломался бы.
+$INV = [System.Globalization.CultureInfo]::InvariantCulture
 
 function Parse-Pids([string]$s) {
   $out = @()
@@ -153,8 +157,10 @@ for ($i = 0; $i -lt $Seconds; $i++) {
     }
   }
 
-  Add-Content -Path $CsvPath -Value (('{0},({1}),{2},{3},{4},{5},{6},{7},{8}' -f `
-    $t0.ToString('yyyy-MM-dd HH:mm:ss'), $Label,
+  # Строка CSV — по InvariantCulture (см. $INV выше), label — без скобок.
+  Add-Content -Path $CsvPath -Value ([string]::Format($INV, `
+    '{0},{1},{2},{3},{4},{5},{6},{7},{8}',
+    $t0.ToString('yyyy-MM-dd HH:mm:ss', $INV), $Label,
     [math]::Round($cpuTotal, 1), [math]::Round($cpuDev, 1), [math]::Round($cpuBrowser, 1),
     [math]::Round($cpuDriver, 1), [math]::Round($cpuOtherNode, 1),
     [math]::Round($gpuTotal, 1), [math]::Round($gpuOurs, 1)))

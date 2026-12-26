@@ -10,7 +10,7 @@ $rows = Import-Csv $CsvPath
 if (-not $rows) { throw "пустой CSV: $CsvPath" }
 
 $cols = 'cpuTotal', 'cpuDev', 'cpuBrowser', 'cpuDriver', 'cpuOtherNode', 'gpu3dTotal', 'gpu3dOurs'
-Write-Output '| Сценарий | Проб | ' + (($cols | ForEach-Object { "$_ ср/пик" }) -join ' | ') + ' |'
+Write-Output ('| Сценарий | Проб | ' + (($cols | ForEach-Object { "$_ ср/пик" }) -join ' | ') + ' |')
 Write-Output ('|' + ('---|' * ($cols.Count + 2)))
 foreach ($g in ($rows | Group-Object label)) {
   $line = '| ' + $g.Name + ' | ' + $g.Count + ' | '
