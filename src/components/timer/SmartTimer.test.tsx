@@ -315,7 +315,7 @@ describe("SmartTimer: сохранение", () => {
 
     await solveWithSpace(user, 3_000);
     expect((await screen.findByRole("alert")).textContent).toBe(
-      "Войдите, чтобы сохранять результаты"
+      "Не записана сборка №1: Войдите, чтобы сохранять результаты"
     );
 
     await user.keyboard("[Space>]");
@@ -331,7 +331,7 @@ describe("SmartTimer: сохранение", () => {
     await solveWithSpace(user, 3_000);
 
     expect((await screen.findByRole("alert")).textContent).toBe(
-      "Не удалось сохранить результат"
+      "Не записана сборка №1: Не удалось сохранить результат"
     );
     expect(consoleError).toHaveBeenCalled();
   });
@@ -463,5 +463,59 @@ describe("SmartTimer: READY не зависает (#222)", () => {
       expect(state()).toBe("IDLE");
     }
     expect(saveSolveMock).not.toHaveBeenCalled();
+  });
+});
+
+/*
+  #207: задержка ответа сохранения развязывает отказ с попыткой. Сообщение
+  обязано называть свой замер — и не исчезать от чужого успеха.
+*/
+describe("SmartTimer: отказ привязан к попытке (#207)", () => {
+  it("поздний отказ первой при успехе второй называет первую, а не текущую", async () => {
+    let failFirst: (value: { success: false; error: string }) => void = () => {};
+    saveSolveMock
+      .mockImplementationOnce(() => new Promise((resolve) => (failFirst = resolve)))
+      .mockResolvedValueOnce({ success: true, id: "вторая" });
+    const user = userEvent.setup();
+    const onSaveFailed = jest.fn();
+    render(<SmartTimer onSaveFailed={onSaveFailed} />);
+
+    await solveWithSpace(user, 5_000); // A — ответ задержан
+    await solveWithSpace(user, 6_000); // Б — записалась
+    await flush();
+    // Пока ответ A в пути, под результатом Б висит пустота, а не чужая ошибка.
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    failFirst({ success: false, error: "Сервер недоступен" });
+    await flush();
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Не записана сборка №1: Сервер недоступен"
+    );
+    expect(onSaveFailed.mock.calls).toEqual([[1]]);
+  });
+
+  it("поздний успех первой не скрывает отказ второй", async () => {
+    let answerFirst: (value: { success: true; id: string }) => void = () => {};
+    saveSolveMock
+      .mockImplementationOnce(() => new Promise((resolve) => (answerFirst = resolve)))
+      .mockResolvedValueOnce({ success: false, error: "Сервер недоступен" });
+    const user = userEvent.setup();
+    render(<SmartTimer />);
+
+    await solveWithSpace(user, 5_000); // A — ответ задержан
+    await solveWithSpace(user, 6_000); // Б — отказ
+    await flush();
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Не записана сборка №2: Сервер недоступен"
+    );
+
+    answerFirst({ success: true, id: "первая" });
+    await flush();
+
+    // Ответ первой не касается чужой ошибки: сообщение второй остаётся.
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Не записана сборка №2: Сервер недоступен"
+    );
   });
 });
