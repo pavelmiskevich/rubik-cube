@@ -23,6 +23,26 @@ export async function healthResponse(
   }
 }
 
+/**
+ * Single-flight проверки (#215): параллельные вызовы ждут один живой запрос
+ * к базе, а не заводят каждый свой. Как только живой запрос осел (успех,
+ * отказ или отказ по таймауту пула), слот свободен — следующий опрос спросит
+ * базу заново. При зависшей базе слот занят, пока pg сам не отдаст запрос по
+ * query_timeout, поэтому очередь пула получает один запрос, а не по запросу
+ * на каждый опрос HEALTHCHECK или Uptime.
+ */
+export function createSharedQuery(run: () => Promise<unknown>): () => Promise<unknown> {
+  let inflight: Promise<unknown> | null = null;
+  return () => {
+    if (!inflight) {
+      inflight = run().finally(() => {
+        inflight = null;
+      });
+    }
+    return inflight;
+  };
+}
+
 function plain(body: string, status: number): Response {
   return new Response(body, {
     status,

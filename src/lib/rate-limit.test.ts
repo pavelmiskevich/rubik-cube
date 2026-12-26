@@ -141,6 +141,33 @@ describe("checkLimit, recordFailure, resetLimit: лимит на неудачи"
     expect(allowed()).toBe(true);
   });
 
+  describe("резерв попыток в полёте (#214)", () => {
+    const allowedWith = (reserved: number) => checkLimit("k", { ...opts, reserved }).allowed;
+
+    it("без записанных неудач резерв сам по себе исчерпывает лимит", () => {
+      expect(allowedWith(opts.limit - 1)).toBe(true);
+      expect(allowedWith(opts.limit)).toBe(false);
+    });
+
+    it("неудачи и попытки в полёте складываются", () => {
+      fail();
+      fail();
+      expect(allowedWith(0)).toBe(true);
+      expect(allowedWith(1)).toBe(false);
+    });
+
+    it("с концом окна резерв остаётся занятых мест: отказ без ожидания", () => {
+      for (let i = 0; i < opts.limit; i++) fail();
+      jest.advanceTimersByTime(WINDOW);
+
+      expect(allowedWith(opts.limit - 1)).toBe(true);
+      expect(checkLimit("k", { ...opts, reserved: opts.limit })).toEqual({
+        allowed: false,
+        retryAfterMs: 0,
+      });
+    });
+  });
+
   it("сброс забывает неудачи ключа, и только его", () => {
     for (let i = 0; i < opts.limit; i++) {
       fail("a");
