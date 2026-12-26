@@ -16,6 +16,22 @@ import { saveSolve } from "@/actions/timer";
 // Серверное действие тянет за собой auth и Prisma; здесь важен только вызов.
 jest.mock("@/actions/timer", () => ({ saveSolve: jest.fn() }));
 
+/*
+  jsdom не знает PointerEvent, и fireEvent делает событие без pointerId —
+  а тесту перекрытия касаний (#202) важно различать пальцы. Минимальный
+  конструктор поверх MouseEvent возвращает настоящую семантику идентификатора.
+*/
+if (typeof window !== "undefined" && !window.PointerEvent) {
+  class JsdomPointerEvent extends MouseEvent {
+    readonly pointerId: number;
+    constructor(type: string, init: PointerEventInit = {}) {
+      super(type, init);
+      this.pointerId = init.pointerId ?? 0;
+    }
+  }
+  window.PointerEvent = JsdomPointerEvent as unknown as typeof PointerEvent;
+}
+
 const saveSolveMock = jest.mocked(saveSolve);
 
 let now = 0;
@@ -198,6 +214,185 @@ describe("SmartTimer: касание", () => {
       [1, "solve-1"],
       [2, "solve-1"],
     ]);
+  });
+
+  /*
+    #202: остановка двумя пальцами с перекрытием касаний. Второе касание,
+    пока первое ещё на экране, — не новая попытка: иначе второй палец
+    взводит таймер, отпускание первого запускает отсчёт, а второе — пишет
+    в базу лишнюю сборку, которой человек не собирал.
+  */
+  it("перекрытие касаний при остановке: второй палец не взводит, первый отпускание не стартует (#202)", async () => {
+    const onSolve = jest.fn();
+    render(<SmartTimer onSolve={onSolve} />);
+
+    fireEvent.pointerDown(timer(), { pointerId: 1 });
+    fireEvent.pointerUp(timer(), { pointerId: 1 });
+    expect(state()).toBe("RUNNING");
+
+    now += 12_000;
+    // Первый палец останавливает; второй ложится на экран, пока тот держат.
+    fireEvent.pointerDown(timer(), { pointerId: 2 });
+    expect(state()).toBe("STOPPED");
+    fireEvent.pointerDown(timer(), { pointerId: 3 });
+    expect(state()).toBe("STOPPED");
+
+    // Отпускают по очереди — пока хоть один палец на таймере, он ждёт.
+    fireEvent.pointerUp(timer(), { pointerId: 2 });
+    expect(state()).toBe("STOPPED");
+    fireEvent.pointerUp(timer(), { pointerId: 3 });
+    expect(state()).toBe("IDLE");
+
+    await flush();
+    expect(onSolve.mock.calls).toEqual([[12000, 1]]);
+    expect(saveSolveMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("обратный порядок отпускания пальцев тоже даёт один результат и покой (#202)", async () => {
+    const onSolve = jest.fn();
+    render(<SmartTimer onSolve={onSolve} />);
+
+    fireEvent.pointerDown(timer(), { pointerId: 1 });
+    fireEvent.pointerUp(timer(), { pointerId: 1 });
+    now += 12_000;
+
+    fireEvent.pointerDown(timer(), { pointerId: 2 });
+    expect(state()).toBe("STOPPED");
+    fireEvent.pointerDown(timer(), { pointerId: 3 });
+    expect(state()).toBe("STOPPED");
+
+    // Теперь раньше ушёл палец, лежавший сверху.
+    fireEvent.pointerUp(timer(), { pointerId: 3 });
+    expect(state()).toBe("STOPPED");
+    fireEvent.pointerUp(timer(), { pointerId: 2 });
+    expect(state()).toBe("IDLE");
+
+    await flush();
+    expect(onSolve.mock.calls).toEqual([[12000, 1]]);
+    expect(saveSolveMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("после остановки двумя пальцами обычный старт одним работает (#202)", async () => {
+    const onSolve = jest.fn();
+    render(<SmartTimer onSolve={onSolve} />);
+
+    fireEvent.pointerDown(timer(), { pointerId: 1 });
+    fireEvent.pointerUp(timer(), { pointerId: 1 });
+    now += 12_000;
+    fireEvent.pointerDown(timer(), { pointerId: 2 });
+    fireEvent.pointerDown(timer(), { pointerId: 3 });
+    fireEvent.pointerUp(timer(), { pointerId: 3 });
+    fireEvent.pointerUp(timer(), { pointerId: 2 });
+    expect(state()).toBe("IDLE");
+
+    // Следующая попытка — обычным полным нажатием одним пальцем.
+    fireEvent.pointerDown(timer(), { pointerId: 4 });
+    expect(state()).toBe("READY");
+    fireEvent.pointerUp(timer(), { pointerId: 4 });
+    expect(state()).toBe("RUNNING");
+
+    now += 9_000;
+    fireEvent.pointerDown(timer(), { pointerId: 5 });
+    expect(state()).toBe("STOPPED");
+    fireEvent.pointerUp(timer(), { pointerId: 5 });
+    expect(state()).toBe("IDLE");
+
+    await flush();
+    expect(onSolve.mock.calls).toEqual([
+      [12000, 1],
+      [9000, 2],
+    ]);
+    expect(saveSolveMock).toHaveBeenCalledTimes(2);
+  });
+
+  /*
+    Утечка pointerId: браузер не присылает pointerup после blur/contextmenu,
+    поэтому указатель оттуда остаётся в pressedRef и блокирует каждый
+    следующий тап (у тача pointerId каждый раз новый).
+  */
+  it("после blur обычный тап снова работает: утечка pointerId не блокирует старт", () => {
+    render(<SmartTimer />);
+
+    fireEvent.pointerDown(timer(), { pointerId: 1 });
+    expect(state()).toBe("READY");
+    fireEvent.blur(window);
+
+    fireEvent.pointerDown(timer(), { pointerId: 2 });
+    fireEvent.pointerUp(timer(), { pointerId: 2 });
+    expect(state()).toBe("RUNNING");
+  });
+
+  it("после contextmenu обычный тап снова работает: утечка pointerId не блокирует старт", () => {
+    render(<SmartTimer />);
+
+    fireEvent.pointerDown(timer(), { pointerId: 1 });
+    expect(state()).toBe("READY");
+    fireEvent.contextMenu(window);
+
+    fireEvent.pointerDown(timer(), { pointerId: 2 });
+    fireEvent.pointerUp(timer(), { pointerId: 2 });
+    expect(state()).toBe("RUNNING");
+  });
+
+  it("pointercancel снимает указатель: следующий тап работает", () => {
+    render(<SmartTimer />);
+
+    fireEvent.pointerDown(timer(), { pointerId: 1 });
+    expect(state()).toBe("READY");
+    fireEvent.pointerCancel(window, { pointerId: 1 });
+
+    fireEvent.pointerDown(timer(), { pointerId: 2 });
+    fireEvent.pointerUp(timer(), { pointerId: 2 });
+    expect(state()).toBe("RUNNING");
+  });
+
+  it("не-основная кнопка мыши не участвует в касаниях и не занимает pressedRef", () => {
+    render(<SmartTimer />);
+
+    fireEvent.pointerDown(timer(), { pointerId: 9, button: 2 });
+    expect(state()).toBe("IDLE");
+
+    fireEvent.pointerDown(timer(), { pointerId: 10, button: 0 });
+    expect(state()).toBe("READY");
+    fireEvent.pointerUp(timer(), { pointerId: 10, button: 0 });
+    expect(state()).toBe("RUNNING");
+  });
+
+  /*
+    Мышиный аккорд: ЛКМ взводит, ПКМ нажата поверх, ЛКМ отпущена при зажатой
+    ПКМ — pointerup за это не приходит; единственный pointerup аккорда уходит
+    с button=2 при отпускании ПКМ. Отпускание обязано сработать и по нему:
+    иначе переход READY→RUNNING теряется и таймер остаётся взведённым.
+  */
+  it("аккорд ЛКМ+ПКМ: отпускание с button=2 всё равно завершает взвод в старт", () => {
+    render(<SmartTimer />);
+
+    fireEvent.pointerDown(timer(), { pointerId: 1, button: 0 });
+    expect(state()).toBe("READY");
+    fireEvent.pointerDown(timer(), { pointerId: 1, button: 2 });
+    expect(state()).toBe("READY");
+    fireEvent.pointerUp(timer(), { pointerId: 1, button: 2 });
+    expect(state()).toBe("RUNNING");
+  });
+
+  it("тап останавливает RUNNING, даже когда другой палец ещё удерживается (#202)", async () => {
+    const onSolve = jest.fn();
+    render(<SmartTimer onSolve={onSolve} />);
+
+    // Палец на таймере взводит его; старт даёт пробел, пока палец держат.
+    fireEvent.pointerDown(timer(), { pointerId: 1 });
+    fireEvent.keyDown(window, { code: "Space", key: " " });
+    fireEvent.keyUp(window, { code: "Space", key: " " });
+    expect(state()).toBe("RUNNING");
+
+    now += 7_000;
+    // Второй палец касается таймера, пока первый ещё на экране.
+    fireEvent.pointerDown(timer(), { pointerId: 2 });
+    expect(state()).toBe("STOPPED");
+
+    await flush();
+    expect(onSolve.mock.calls).toEqual([[7000, 1]]);
+    expect(saveSolveMock).toHaveBeenCalledTimes(1);
   });
 
   it("уход курсора при подготовке к старту отменяет старт и после отпускания снаружи (#196)", () => {

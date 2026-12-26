@@ -67,6 +67,16 @@ export default function SmartTimer({
   const lessonSlugRef = useRef(lessonSlug);
   const startTimeRef = useRef<number>(0);
   const rafRef = useRef<number | null>(null);
+  /*
+    #202: указатели, которые сейчас держат таймер. Второе касание в том же
+    охвате — продолжение той же руки, а не новая попытка. Множество чистится
+    по pointerup/pointercancel на окне: отпускание уходит за пределы таймера
+    (#196), и «палец» не должен остаться в нём навсегда. По blur/contextmenu
+    оно очищается целиком: после потери фокуса или меню браузер pointerup
+    не присылает, а тач каждый раз приносит новый pointerId — утечка одного
+    заблокировала бы все касания до перезагрузки страницы.
+  */
+  const pressedRef = useRef<Set<number>>(new Set());
 
   // Колбэки держим в ref — так же, как scramble. Сознательно: положи их в
   // зависимости setState и stopTimer, и при каждом рендере родителя
@@ -204,8 +214,40 @@ export default function SmartTimer({
     };
   }, [arm, setState, startTimer, stopTimer]);
 
+  useEffect(() => {
+    const forget = (event: PointerEvent) => pressedRef.current.delete(event.pointerId);
+    const clearPressed = () => pressedRef.current.clear();
+    window.addEventListener("pointerup", forget);
+    window.addEventListener("pointercancel", forget);
+    window.addEventListener("blur", clearPressed);
+    window.addEventListener("contextmenu", clearPressed);
+    return () => {
+      window.removeEventListener("pointerup", forget);
+      window.removeEventListener("pointercancel", forget);
+      window.removeEventListener("blur", clearPressed);
+      window.removeEventListener("contextmenu", clearPressed);
+    };
+  }, []);
+
   const handlePointerDown = (event: React.PointerEvent) => {
+    // Не-основная кнопка (правая/средняя) не участвует вовсе: отпускание
+    // после неё браузер может не прислать, и её pointerId засорил бы
+    // pressedRef навсегда. Проверка — до добавления в множество.
+    if (event.button !== 0) return;
     event.preventDefault();
+    // #202: второе касание, пока первое ещё на экране, — не начало отдельной
+    // попытки. Иначе остановка двумя пальцами с перекрытием взводит таймер
+    // вторым пальцем, отпускание первого запускает отсчёт, а второе пишет в
+    // базу лишнюю сборку. Реагируем только на первое нажатие в охвате —
+    // кроме остановки RUNNING: она срабатывает от любого касания, даже если
+    // в pressedRef уже лежит палец (старт пробелом при руке на экране).
+    const first = pressedRef.current.size === 0;
+    pressedRef.current.add(event.pointerId);
+    if (stateRef.current === "RUNNING") {
+      stopTimer();
+      return;
+    }
+    if (!first) return;
     // STOPPED на нажатии случается только после остановочного клика, чьё
     // отпускание ушло за пределы таймера: до него оно не дошло и таймер не
     // вернулся в покой. Взводим как из IDLE — иначе первый старт, следующий за
@@ -213,13 +255,18 @@ export default function SmartTimer({
     // Отпускание внутри таймера по-прежнему возвращает STOPPED в IDLE.
     if (stateRef.current === "IDLE" || stateRef.current === "STOPPED") {
       arm();
-    } else if (stateRef.current === "RUNNING") {
-      stopTimer();
     }
   };
 
   const handlePointerUp = (event: React.PointerEvent) => {
+    // Без проверки кнопки: у мышиного аккорда единственный pointerup может
+    // прийти с не-основной кнопкой (последней отпущенной), и отсекать его
+    // нельзя — старт/покой решит именно этот отпускание.
     event.preventDefault();
+    // #202: пока в охвате остаётся хоть один указатель, таймер ждёт — старт
+    // и возврат в покой решает отпустить последний.
+    pressedRef.current.delete(event.pointerId);
+    if (pressedRef.current.size > 0) return;
     if (stateRef.current === "READY") {
       startTimer();
     } else if (stateRef.current === "STOPPED") {
