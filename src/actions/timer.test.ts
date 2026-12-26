@@ -202,6 +202,40 @@ describe("saveSolve: лимиты частоты (#126)", () => {
     }
   });
 
+  it("отклонённые по burst вызовы не сжигают часовую квоту", async () => {
+    const clock = clockAt(1_000_000);
+    for (let i = 0; i < 10; i++) {
+      expect((await saveSolve(12_345, "R U")).success).toBe(true);
+    }
+    // 600 отклонённых вызовов в том же окне burst: на старом коде каждый
+    // инкрементировал и часовой счётчик, сжигая всю квоту часа.
+    for (let i = 0; i < 600; i++) {
+      expect((await saveSolve(12_345, "R U")).success).toBe(false);
+    }
+
+    clock.mockReturnValue(1_000_000 + 10_000);
+    expect(await saveSolve(12_345, "R U")).toEqual({ success: true, id: "solve-1" });
+  });
+
+  it("повторы при исчерпанном часовом лимите не забивают burst", async () => {
+    const clock = clockAt(1_000_000);
+    for (let i = 0; i < 600; i++) {
+      clock.mockReturnValue(1_000_000 + i * 5_000);
+      expect((await saveSolve(12_345, "R U")).success).toBe(true);
+    }
+
+    // Часовое окно истекает в 4_600_000; за 5 с до этого долбим сохранение.
+    // На старом коде эти отказы расходовали burst, и после конца часа
+    // пользователь упирался в свежее окно burst ещё на секунды.
+    clock.mockReturnValue(4_595_000);
+    for (let i = 0; i < 20; i++) {
+      expect((await saveSolve(12_345, "R U")).success).toBe(false);
+    }
+
+    clock.mockReturnValue(4_600_000);
+    expect(await saveSolve(12_345, "R U")).toEqual({ success: true, id: "solve-1" });
+  });
+
   it("лимит у каждого свой: соседу чужие сборки не мешают", async () => {
     clockAt(1_000_000);
     for (let i = 0; i < 10; i++) await saveSolve(12_345, "R U");
