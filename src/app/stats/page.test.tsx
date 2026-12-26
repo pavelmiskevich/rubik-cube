@@ -7,7 +7,9 @@
   человек с записями слышал «Пока ни одной сборки», даже когда параллельная
   сводка вернула положительное число. Страница различает эти состояния:
   при сбое говорит о временной недоступности и даёт повторить загрузку,
-  при успешном нуле — оставляет приглашение на первую тренировку.
+  при успешном нуле — оставляет приглашение на первую тренировку. Тем же
+  приёмом отделяется сбой чтения уроков: при ?lesson= он не подменяется
+  «всеми сборками», а повтор повсюду сохраняет урок из адреса.
 */
 
 import { render, screen } from "@testing-library/react";
@@ -66,9 +68,60 @@ describe("/stats: сбой чтения истории — не пустая и�
 
     await renderPage("paired-layers");
 
-    expect(screen.getByRole("link", { name: /Повторить загрузку/ }).getAttribute("href")).toBe(
-      "/stats?lesson=paired-layers"
-    );
+    const retry = screen.getByRole("link", { name: /Повторить загрузку/ });
+    expect(retry.getAttribute("href")).toBe("/stats?lesson=paired-layers");
+    // <button> внутри <a> — невалидная разметка и двойной таб-стоп (WCAG 4.1.2).
+    expect(retry.querySelector("button")).toBeNull();
+  });
+
+  it("отказали все три чтения — повтор сохраняет урок из адреса (#185)", async () => {
+    // Тот сценарий, что не ловили предыдущие тесты: отказывает и чтение
+    // уроков, поэтому выбор из базы пуст — а ссылка повтора обязана вести
+    // обратно на запрошенный урок, а не сбрасывать в «все сборки».
+    getSolveLessonSlugsForUser.mockResolvedValue(null);
+    getSolvesForUser.mockResolvedValue(null);
+    getSolveSummaryForUser.mockResolvedValue(null);
+
+    await renderPage("paired-layers");
+
+    expect(screen.getByText("Статистика по уроку временно недоступна")).toBeTruthy();
+    const retry = screen.getByRole("link", { name: /Повторить загрузку/ });
+    expect(retry.getAttribute("href")).toBe("/stats?lesson=paired-layers");
+    expect(retry.querySelector("button")).toBeNull();
+  });
+
+  it("отказало только чтение уроков — недоступность, а не молчаливые «все сборки» (#185)", async () => {
+    // Список сборок и сводка прочитались: без правки страница показала бы
+    // общую статистику вместо статистики запрошенного урока, без
+    // единого предупреждения.
+    getSolveLessonSlugsForUser.mockResolvedValue(null);
+    getSolvesForUser.mockResolvedValue([
+      { id: "a", timeMs: 9000, isDNF: false, isPlusTwo: false, createdAt: new Date(1) },
+    ]);
+    getSolveSummaryForUser.mockResolvedValue({ total: 1, best: 9000 });
+
+    await renderPage("paired-layers");
+
+    expect(screen.getByText("Статистика по уроку временно недоступна")).toBeTruthy();
+    expect(screen.queryByTestId("statistics-dashboard")).toBeNull();
+    expect(
+      screen.getByRole("link", { name: /Повторить загрузку/ }).getAttribute("href")
+    ).toBe("/stats?lesson=paired-layers");
+  });
+
+  it("чтение уроков отказало без ?lesson= — общая статистика на месте, просто без фильтра", async () => {
+    // «Все сборки» — ровно то, что запрошено адресом без урока; сбой
+    // выбора фильтров не должен уводить экран в недоступность.
+    getSolveLessonSlugsForUser.mockResolvedValue(null);
+    getSolvesForUser.mockResolvedValue([
+      { id: "a", timeMs: 9000, isDNF: false, isPlusTwo: false, createdAt: new Date(1) },
+    ]);
+    getSolveSummaryForUser.mockResolvedValue({ total: 1, best: 9000 });
+
+    await renderPage();
+
+    expect(screen.getByTestId("statistics-dashboard")).toBeTruthy();
+    expect(screen.queryByText(/временно недоступна/)).toBeNull();
   });
 
   it("успешный запрос с нулём записей — приглашение на первую тренировку остаётся", async () => {
