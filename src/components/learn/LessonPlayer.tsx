@@ -244,6 +244,7 @@ export default function LessonPlayer({
             onCube={setCube}
             onMove={trying.handlers?.onMove}
             onRotateEnd={trying.handlers?.onRotateEnd}
+            layerTurnEnabled={mode === "try"}
           />
 
           {/* Не атрибут hidden: класс flex перебил бы его своим display. */}
