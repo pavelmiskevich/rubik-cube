@@ -128,6 +128,35 @@ describe("SolveWorkspace: ввод", () => {
     expect(colourOf(sticker("Право", 1, 1))).toBe("не заполнено");
   });
 
+  // #225: стирание с клавиатуры — разовое действие, а не выбор ластика.
+  // Молча переключив палитру на «Стереть», следующий клик стирал наклейку
+  // вместо покраски выбранным цветом.
+  it("Backspace и Delete стирают, не трогая кисть палитры", async () => {
+    const user = userEvent.setup();
+    render(<SolveWorkspace />);
+    const eraser = screen.getByRole("button", { name: "Стереть" });
+
+    await user.click(brush("красный"));
+    await user.click(sticker("Право", 1, 1));
+    expect(colourOf(sticker("Право", 1, 1))).toBe("красный");
+
+    sticker("Право", 1, 1).focus();
+    await user.keyboard("{Backspace}");
+    expect(colourOf(sticker("Право", 1, 1))).toBe("не заполнено");
+    expect(pressed(brush("красный"))).toBe(true);
+    expect(pressed(eraser)).toBe(false);
+
+    // Следующий щелчок — красит, а не стирает.
+    await user.click(sticker("Право", 1, 2));
+    expect(colourOf(sticker("Право", 1, 2))).toBe("красный");
+
+    await user.click(sticker("Право", 1, 1));
+    sticker("Право", 1, 1).focus();
+    await user.keyboard("{Delete}");
+    expect(colourOf(sticker("Право", 1, 1))).toBe("не заполнено");
+    expect(pressed(brush("красный"))).toBe(true);
+  });
+
   it("«Очистить» возвращает пустую развёртку", async () => {
     const user = userEvent.setup();
     render(<SolveWorkspace />);
@@ -219,6 +248,39 @@ describe("SolveWorkspace: вердикт", () => {
     await user.click(brush("жёлтый"));
     await user.click(doubtful);
 
+    expect(screen.queryByRole("button", { name: /, проверьте$/ })).toBeNull();
+  });
+
+  // #225: сброс развёртки снимает и пометки камеры. Держались бы — после
+  // «Очистить» или «Заполнить как собранный» пунктир возвращался бы на
+  // наклейках, случайно совпавших с прежним камерным цветом.
+  it("«Очистить» после камеры снимает пометки сомнения, ручная покраска не возвращает их", async () => {
+    recognition = { painting: stateToFacelets(applyNotation("")), doubtful: [0] };
+    const user = userEvent.setup();
+    render(<SolveWorkspace />);
+
+    await user.click(screen.getByRole("button", { name: "Снять камерой" }));
+    expect(screen.getByRole("button", { name: /, проверьте$/ })).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Очистить" }));
+    expect(screen.queryByRole("button", { name: /, проверьте$/ })).toBeNull();
+
+    // Ручная покраска в тот же цвет камеры (кисть по умолчанию — белая):
+    // наклейку человек видел сам, подозрение камеры к ней больше не идёт.
+    await user.click(sticker("Верх", 1, 1));
+    expect(colourOf(sticker("Верх", 1, 1))).toBe("белый");
+    expect(screen.queryByRole("button", { name: /, проверьте$/ })).toBeNull();
+  });
+
+  it("«Заполнить как собранный» после камеры снимает пометки сомнения", async () => {
+    recognition = { painting: stateToFacelets(applyNotation("")), doubtful: [0] };
+    const user = userEvent.setup();
+    render(<SolveWorkspace />);
+
+    await user.click(screen.getByRole("button", { name: "Снять камерой" }));
+    expect(screen.getByRole("button", { name: /, проверьте$/ })).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Заполнить как собранный" }));
     expect(screen.queryByRole("button", { name: /, проверьте$/ })).toBeNull();
   });
 });
