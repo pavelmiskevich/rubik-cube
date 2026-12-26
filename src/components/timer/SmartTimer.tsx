@@ -67,6 +67,9 @@ export default function SmartTimer({
   const lessonSlugRef = useRef(lessonSlug);
   const startTimeRef = useRef<number>(0);
   const rafRef = useRef<number | null>(null);
+  // Зажатые клавиши: двуручная остановка (KeyB на мс раньше пробела) не
+  // должна читаться как новое нажатие пробела из STOPPED (#199).
+  const pressedKeysRef = useRef<Set<string>>(new Set());
 
   // Колбэки держим в ref — так же, как scramble. Сознательно: положи их в
   // зависимости setState и stopTimer, и при каждом рендере родителя
@@ -179,13 +182,27 @@ export default function SmartTimer({
       if (event.code === "Space") event.preventDefault();
       if (event.repeat) return;
 
+      // «Других зажатых клавиш нет» считаем до добавления текущей: иначе
+      // сам Space в множестве никогда не даст пустого набора, и обычный
+      // взвод пробелом из чистого состояния сломается.
+      const noOtherKeyHeld = pressedKeysRef.current.size === 0;
+      pressedKeysRef.current.add(event.code);
+
       // Взводим и из STOPPED — как в handlePointerDown (#199). В STOPPED клавиша
       // попадает, когда мышь остановила таймер, а её отпускание ушло за пределы
       // таймера и не вернула его в покой: иначе первое нажатие пробела лишь гасит
       // результат (keyup из STOPPED ведёт в IDLE), а человек уже крутит куб.
       // Автоповтор зажатой клавиши отсекается выше, поэтому удержание остановки не
-      // взводит новую сборку (#205).
-      if ((stateRef.current === "IDLE" || stateRef.current === "STOPPED") && event.code === "Space") {
+      // взводит новую сборку (#205). Из STOPPED пробел взводит только без других
+      // зажатых клавиш: иначе двуручная остановка KeyB+Space стёрла бы результат
+      // и запустила ложный замер (#199).
+      if (stateRef.current === "IDLE" && event.code === "Space") {
+        arm();
+      } else if (
+        stateRef.current === "STOPPED" &&
+        event.code === "Space" &&
+        noOtherKeyHeld
+      ) {
         arm();
       } else if (stateRef.current === "RUNNING") {
         stopTimer();
@@ -193,6 +210,7 @@ export default function SmartTimer({
     };
 
     const handleKeyUp = (event: KeyboardEvent) => {
+      pressedKeysRef.current.delete(event.code);
       if (stateRef.current === "READY" && event.code === "Space") {
         startTimer();
       } else if (stateRef.current === "STOPPED") {
@@ -200,12 +218,18 @@ export default function SmartTimer({
       }
     };
 
+    const handleBlur = () => {
+      pressedKeysRef.current.clear();
+    };
+
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("keyup", handleKeyUp);
+    window.addEventListener("blur", handleBlur);
 
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("keyup", handleKeyUp);
+      window.removeEventListener("blur", handleBlur);
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
     };
   }, [arm, setState, startTimer, stopTimer]);
