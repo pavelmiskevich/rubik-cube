@@ -17,7 +17,9 @@ export default async function TimerPage({
   const session = await auth();
   const userId = session?.user?.id;
   // Средние на рабочем экране считаются с учётом прошлых тренировок, а не с нуля.
-  const initialSolves = userId ? await getSolvesForUser(userId) : [];
+  // Не ответила база — истории просто нет: замеру она не мешает, в отличие от
+  // /stats, где тот же сбой объясняется отдельно (#185).
+  const initialSolves = (userId ? await getSolvesForUser(userId) : null) ?? [];
   // Урок, который человек тренирует, если пришёл на таймер с урока. Правило
   // общее с saveSolve: что показано здесь, то и запишется в сборку.
   const lesson = practisedLesson((await searchParams).lesson);
