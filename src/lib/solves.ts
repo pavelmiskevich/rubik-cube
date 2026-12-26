@@ -126,8 +126,15 @@ export async function getSolveSummaryForUser(
  * Уроки, по которым у пользователя есть сборки, — каждый один раз, в любом
  * порядке. Порядок и отсев уроков, которых нет в курсе, — забота
  * statsLessonOptions: здесь только то, что лежит в базе.
+ *
+ * `null` — база не ответила; пустой массив — уроков со сборками правда нет
+ * (#185). Страница статистики различает эти состояния: сбой под запрошенным
+ * уроком она показывает временной недоступностью, а не подменяет его
+ * «всеми сборками».
  */
-export async function getSolveLessonSlugsForUser(userId: string): Promise<string[]> {
+export async function getSolveLessonSlugsForUser(
+  userId: string
+): Promise<string[] | null> {
   try {
     // groupBy, а не findMany с distinct: distinct Prisma выполняет в памяти,
     // и в базу ушёл бы запрос всех размеченных сборок человека — с годами
@@ -139,9 +146,10 @@ export async function getSolveLessonSlugsForUser(userId: string): Promise<string
     });
     return rows.flatMap((row) => (row.lessonSlug === null ? [] : [row.lessonSlug]));
   } catch (error) {
-    // Как getSolvesForUser: без выбора урока статистика по всем сборкам всё
-    // равно нужна.
+    // Как getSolvesForUser и getSolveSummaryForUser: сбой не должен
+    // притворяться «уроков нет», иначе страница под молчаливым согласием
+    // человека покажет «все сборки» вместо запрошенного урока (#185).
     console.error("getSolveLessonSlugsForUser failed", error);
-    return [];
+    return null;
   }
 }
