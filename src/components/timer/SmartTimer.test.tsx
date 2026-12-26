@@ -385,6 +385,36 @@ describe("SmartTimer: смена способа управления (#205)", ()
     fireEvent.keyDown(window, { code: "Space", key: " ", repeat: true });
     expect(state()).toBe("STOPPED");
   });
+
+  it("остановка KeyB с перекрывающимся пробелом не взводит новый замер (#202/#205)", async () => {
+    const user = userEvent.setup();
+    const onSolve = jest.fn();
+    render(<SmartTimer onSolve={onSolve} />);
+
+    await user.keyboard("[Space>][/Space]");
+    expect(state()).toBe("RUNNING");
+
+    // Двуручная остановка: KeyB срабатывает на миллисекунды раньше и
+    // удерживается, пробел приходит следом, пока KeyB ещё зажата.
+    now += 3_000;
+    fireEvent.keyDown(window, { code: "KeyB", key: "b", repeat: false });
+    expect(state()).toBe("STOPPED");
+    expect(shown()).toBe("3.00");
+    expect(onSolve).toHaveBeenCalledTimes(1);
+
+    // Пробел поверх зажатой клавиши остановки не взводит таймер и не
+    // стирает показанный результат.
+    fireEvent.keyDown(window, { code: "Space", key: " ", repeat: false });
+    expect(state()).toBe("STOPPED");
+    expect(shown()).toBe("3.00");
+    expect(onSolve).toHaveBeenCalledTimes(1);
+
+    // Отпускание пробела не запускает ложный замер; KeyB до конца
+    // сценария не отпускалась.
+    fireEvent.keyUp(window, { code: "Space", key: " " });
+    expect(state()).not.toBe("RUNNING");
+    expect(onSolve).toHaveBeenCalledTimes(1);
+  });
 });
 
 /*
