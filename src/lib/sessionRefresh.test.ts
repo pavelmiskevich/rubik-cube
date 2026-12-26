@@ -15,7 +15,8 @@ const CSRF = "authjs.csrf-token=abc%7Cdef; Path=/; HttpOnly; SameSite=Lax";
 // Так Auth.js снимает нечитаемую cookie сессии (#227): пустое значение и
 // Max-Age=0 — браузер обязан удалить cookie. Формат — sessionStore.clean().
 const CLEAR = "authjs.session-token=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; HttpOnly; SameSite=Lax";
-const CLEAR_CHUNK = "__Secure-authjs.session-token.1=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; HttpOnly; Secure; SameSite=Lax";
+const CLEAR_CHUNK_0 = "__Secure-authjs.session-token.0=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; HttpOnly; Secure; SameSite=Lax";
+const CLEAR_CHUNK_1 = "__Secure-authjs.session-token.1=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; HttpOnly; Secure; SameSite=Lax";
 
 function authResponse(cookies: string[]) {
   const headers = new Headers({ "Content-Type": "application/json", "Cache-Control": "private, no-cache, no-store" });
@@ -60,11 +61,20 @@ describe("withoutSessionCookies", () => {
     expect(response.headers.getSetCookie()).toEqual([CLEAR, CSRF]);
   });
 
-  it("пропускает удаление прежнего куска, оставаясь глухой к установке токена", () => {
-    // Ответ продления может принести и установку куска .0, и снятие прежнего
-    // куска .1. Установка — вырезается (сценарий #104), снятие — к клиенту.
-    const response = withoutSessionCookies(authResponse([SECURE_CHUNK, CLEAR_CHUNK]));
+  it("при продлении с уменьшением числа кусков вырезает и установки, и очистку прежних", () => {
+    // sessionStore.chunk() при продлении валидной чанкованной сессии, когда
+    // новый JWT умещается в меньшее число кусков, в одном ответе ставит новые
+    // непустые куски и снимает прежние лишние. Пропущенная очистка удалила бы
+    // часть действующей сессии в браузере без замены — JWT битый, следующий
+    // запрос выкидывает с JWTSessionError.
+    const response = withoutSessionCookies(authResponse([SECURE_CHUNK, CLEAR_CHUNK_1]));
 
-    expect(response.headers.getSetCookie()).toEqual([CLEAR_CHUNK]);
+    expect(response.headers.getSetCookie()).toEqual([]);
+  });
+
+  it("пропускает очистку кусков без установки: чистый выход", () => {
+    const response = withoutSessionCookies(authResponse([CLEAR_CHUNK_0, CLEAR_CHUNK_1, CSRF]));
+
+    expect(response.headers.getSetCookie()).toEqual([CLEAR_CHUNK_0, CLEAR_CHUNK_1, CSRF]);
   });
 });
