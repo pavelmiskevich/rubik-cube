@@ -162,9 +162,31 @@ cd /opt/rubik-cube
 dc() { docker compose --project-directory /opt/rubik-cube --env-file .env --env-file image.env "$@"; }
 
 dc stop app
-dc exec -T db sh -c 'exec pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --no-owner --no-acl --single-transaction' \
-  < /var/backups/rubik-cube/rubik-cube-<метка>.dump
+dump=/var/backups/rubik-cube/rubik-cube-<метка>.dump
+# Схема public пересоздаётся с CASCADE в той же транзакции, что и дамп:
+# pg_restore --clean удаляет только объекты из копии и без CASCADE (#216).
+# Читаемость дампа проверяем ДО пайпа, а при сбое pg_restore вставляем в поток
+# обрыв COPY и RAISE EXCEPTION: без этого DROP SCHEMA ушёл бы в psql до открытия
+# файла, и при опечатке в пути или битом дампе psql закоммитила бы пустую схему
+# по чистому EOF (#216).
+test -r "$dump" &&
+{ echo 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;';
+  dc exec -T db pg_restore --no-owner --no-acl -f - < "$dump" \
+    || printf '\n\\.\nDO $$ BEGIN RAISE EXCEPTION '\''pg_restore failed'\''; END $$;\n'; } |
+  dc exec -T db sh -c 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -X -v ON_ERROR_STOP=1 --single-transaction' &&
 dc start app
 ```
 
-`--single-transaction`: восстановление либо проходит целиком, либо база остаётся как была. Схема берётся из копии. Если после неё выходили релизы с миграциями, верните и приложение на релиз того времени (раздел «Откат» выше), иначе новое приложение встретит старую схему.
+`--single-transaction`: восстановление либо проходит целиком, либо база остаётся как была —
+и вместе с пересозданием схемы тоже целиком: либо база становится точной копией снимка,
+либо прежней. Это держится на двух условиях выше: без проверки `test -r` до пайпа
+опечатка в пути к дампу не дошла бы до `pg_restore`, но `DROP SCHEMA` уже ушёл бы
+в `psql`, а при сбое самого `pg_restore` вставленный `RAISE EXCEPTION` при
+`ON_ERROR_STOP=1` гарантированно срывает транзакцию (вместе с `DROP SCHEMA`) и
+даёт ненулевой код — приложение по `&&` после этого не стартует. `--clean --if-exists` здесь не нужен и не помогает: он выносит `DROP ... IF EXISTS`
+только для объектов из копии и без `CASCADE`, поэтому таблица с внешним ключом на `"User"`
+или `"Solve"`, наросшая после копии, роняла восстановление целиком, а таблица без ключей
+оседала в базе — и следующий `prisma migrate deploy` спотыкался о неё (`relation already
+exists`). С пересозданием схемы лишним таблицам из будущего места не остаётся (#216).
+Если после копии выходили релизы с миграциями, верните и приложение на релиз того времени
+(раздел «Откат» выше), иначе новое приложение встретит старую схему.
