@@ -199,12 +199,44 @@ export default function SmartTimer({
       }
     };
 
+    /*
+      Перехватчик синтезированного клика от остановочного тапа (#222).
+      Остановка происходит на pointerdown, а палец ещё на экране: STOPPED
+      раскрывает [data-chrome], и браузер на отпускании синтезирует click
+      в точку тапа — именно по оказавшейся под пальцем кнопке. Перехватчик
+      одноразовый и снимается сам: по срабатыванию, при следующем
+      pointerdown и по таймауту (если click так и не синтезировался), а
+      также при размонтировании — иначе поглощён был бы чужой поздний клик.
+    */
+    let swallowClick: ((event: MouseEvent) => void) | null = null;
+    let swallowTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearSwallowClick = () => {
+      if (swallowClick) window.removeEventListener("click", swallowClick, true);
+      if (swallowTimer !== null) clearTimeout(swallowTimer);
+      swallowClick = null;
+      swallowTimer = null;
+    };
+
     // Тап где угодно в окне останавливает бег: на телефоне контейнер —
     // середина экрана, а подсказка обещает «любая кнопка/тап» (#222). Тап
     // внутри контейнера сначала гасит контейнерный обработчик, до сюда
     // состояние доходит уже STOPPED — двойного замера нет.
-    const handleWindowPointerDown = () => {
-      if (stateRef.current === "RUNNING") stopTimer();
+    const handleWindowPointerDown = (event: PointerEvent) => {
+      if (stateRef.current !== "RUNNING") {
+        clearSwallowClick();
+        return;
+      }
+      event.preventDefault();
+      clearSwallowClick();
+      const swallow = (click: MouseEvent) => {
+        click.preventDefault();
+        click.stopPropagation();
+        clearSwallowClick();
+      };
+      swallowClick = swallow;
+      window.addEventListener("click", swallow, true);
+      swallowTimer = setTimeout(clearSwallowClick, 1_000);
+      stopTimer();
     };
 
     // Переключение окна при удержании пробела: отпускание до страницы не
@@ -223,6 +255,7 @@ export default function SmartTimer({
       window.removeEventListener("keyup", handleKeyUp);
       window.removeEventListener("pointerdown", handleWindowPointerDown);
       window.removeEventListener("blur", handleWindowBlur);
+      clearSwallowClick();
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
     };
   }, [arm, setState, startTimer, stopTimer]);
