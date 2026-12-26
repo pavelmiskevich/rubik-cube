@@ -326,3 +326,38 @@ describe("TimerWorkspace: потерянная между замерами сб�
     expect(older.textContent).not.toContain("не записана");
   });
 });
+
+/*
+  #222: остановка тапом вне контейнера не должна нажимать кнопки, которые
+  раскрываются в момент остановки. Пока палец ещё на экране, STOPPED уже
+  снял data-focus — [data-chrome] снова кликабельны, и браузер на отпускании
+  синтезирует click в точку тапа. Кнопка под пальцем срабатывать не должна.
+*/
+describe("TimerWorkspace: тап-остановка не рождает клик (#222)", () => {
+  it("pointerdown в окне останавливает замер, а следующий click по «Новый скрамбл» не меняет скрамбл", () => {
+    render(<TimerWorkspace canSave />);
+    const timer = screen.getByTestId("timer");
+
+    fireEvent.pointerDown(timer);
+    fireEvent.pointerUp(timer);
+    expect(timer.getAttribute("data-state")).toBe("RUNNING");
+    expect(scramble()).toBe("скрамбл-1");
+
+    const newScramble = screen.getByTestId("new-scramble");
+    expect(newScramble.closest("[data-chrome]")).not.toBeNull();
+
+    now += 5_000;
+    fireEvent.pointerDown(document.body);
+    expect(timer.getAttribute("data-state")).toBe("STOPPED");
+    // Остановка замера сама выдала следующий скрамбл.
+    expect(scramble()).toBe("скрамбл-2");
+    const issued = generateScrambleMock.mock.calls.length;
+
+    // Синтезированный клик от того же тапа не должен дойти до кнопки.
+    fireEvent.click(newScramble);
+
+    expect(timer.getAttribute("data-state")).toBe("STOPPED");
+    expect(generateScrambleMock).toHaveBeenCalledTimes(issued);
+    expect(scramble()).toBe("скрамбл-2");
+  });
+});

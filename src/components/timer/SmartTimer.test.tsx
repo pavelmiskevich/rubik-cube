@@ -338,6 +338,135 @@ describe("SmartTimer: сохранение", () => {
 });
 
 /*
+  Мёртвые зоны и зависания управления (#222). Во время замера обвязка гаснет,
+  и подсказка обещает остановку тапом в любой точке экрана — но обработчик
+  висел только на контейнере таймера. А разрядить взведённый READY могли не
+  все способы: правый клик, системный жест (pointercancel), потеря фокуса
+  окна и пробел с модификатором оставляли зелёные 0.00, из которых следующее
+  касание запускало замер, которого человек не начинал.
+*/
+
+describe("SmartTimer: остановка тапом в любой точке окна (#222)", () => {
+  it("тап вне контейнера останавливает бегущий замер", () => {
+    const onSolve = jest.fn();
+    render(<SmartTimer onSolve={onSolve} />);
+
+    fireEvent.pointerDown(timer());
+    fireEvent.pointerUp(timer());
+    expect(state()).toBe("RUNNING");
+
+    now += 7_000;
+    fireEvent.pointerDown(document.body);
+    expect(state()).toBe("STOPPED");
+    expect(onSolve).toHaveBeenCalledWith(7000, 1);
+
+    // Отпускание тоже снаружи — результат остаётся на экране (#196).
+    fireEvent.pointerUp(document.body);
+    expect(state()).toBe("STOPPED");
+  });
+
+  it("касание самого таймера останавливает без двойного замера", () => {
+    const onSolve = jest.fn();
+    render(<SmartTimer onSolve={onSolve} />);
+
+    fireEvent.pointerDown(timer());
+    fireEvent.pointerUp(timer());
+    fireEvent.pointerDown(timer());
+    expect(state()).toBe("STOPPED");
+    expect(onSolve).toHaveBeenCalledTimes(1);
+  });
+
+  it("тап вне таймера в покое ничего не взводит и не пишет", () => {
+    render(<SmartTimer />);
+
+    fireEvent.pointerDown(document.body);
+    fireEvent.pointerUp(document.body);
+    expect(state()).toBe("IDLE");
+    expect(saveSolveMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("SmartTimer: READY не зависает (#222)", () => {
+  /*
+    Подставить правую кнопку через fireEvent.pointerDown(el, {button: 2})
+    нельзя: jsdom-PointerEvent не имеет button в init, и до React доходит
+    null. Обычное событие с property button — то, что React и читает.
+  */
+  const pointerDownWithButton = (target: Element, button: number) => {
+    const event = new Event("pointerdown", { bubbles: true, cancelable: true });
+    Object.assign(event, { button, pointerId: 1, isPrimary: true });
+    fireEvent(target, event);
+  };
+
+  it("правый клик не взводит таймер", () => {
+    render(<SmartTimer />);
+
+    pointerDownWithButton(timer(), 2);
+    expect(state()).toBe("IDLE");
+  });
+
+  it("правый клик останавливает бегущий замер — обещание «любая кнопка»", () => {
+    render(<SmartTimer />);
+
+    fireEvent.pointerDown(timer());
+    fireEvent.pointerUp(timer());
+    expect(state()).toBe("RUNNING");
+
+    pointerDownWithButton(timer(), 2);
+    expect(state()).toBe("STOPPED");
+  });
+
+  it("pointercancel снимает готовность и не запускает замер", () => {
+    render(<SmartTimer />);
+
+    fireEvent.pointerDown(timer());
+    expect(state()).toBe("READY");
+
+    fireEvent.pointerCancel(timer());
+    expect(state()).toBe("IDLE");
+
+    fireEvent.pointerUp(timer());
+    expect(state()).toBe("IDLE");
+    expect(saveSolveMock).not.toHaveBeenCalled();
+  });
+
+  it("потеря фокуса окна снимает готовность", () => {
+    render(<SmartTimer />);
+
+    fireEvent.pointerDown(timer());
+    expect(state()).toBe("READY");
+
+    fireEvent.blur(window);
+    expect(state()).toBe("IDLE");
+  });
+
+  it("пробел, отпущенный после потери фокуса, не запускает замер", async () => {
+    const user = userEvent.setup();
+    render(<SmartTimer />);
+
+    await user.keyboard("[Space>]");
+    expect(state()).toBe("READY");
+
+    fireEvent.blur(window);
+    await user.keyboard("[/Space]");
+    expect(state()).toBe("IDLE");
+    expect(saveSolveMock).not.toHaveBeenCalled();
+  });
+
+  it("пробел с Ctrl, Alt или Meta не взводит и не запускает", () => {
+    render(<SmartTimer />);
+
+    for (const modifier of [{ ctrlKey: true }, { altKey: true }, { metaKey: true }]) {
+      fireEvent.keyDown(window, { code: "Space", key: " ", ...modifier });
+      expect(state()).toBe("IDLE");
+      fireEvent.keyUp(window, { code: "Space", key: " ", ...modifier });
+      expect(state()).toBe("IDLE");
+    }
+    expect(saveSolveMock).not.toHaveBeenCalled();
+  });
+});
+
+/*
   #207: задержка ответа сохранения развязывает отказ с попыткой. Сообщение
   обязано называть свой замер — и не исчезать от чужого успеха.
 */
