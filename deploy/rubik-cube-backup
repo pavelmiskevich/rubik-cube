@@ -81,8 +81,17 @@ check="rubik-cube-backup-check-$$"
 cleanup() {
   docker rm -f -v "$check" >/dev/null 2>&1 || true
   rm -rf "$work"
+  # Сбой age, chgrp или chmod (ниже) оставляет на заборе частичные файлы —
+  # их здесь и не было кому убирать (#219).
+  rm -f "$BACKUP_OUTGOING/.latest.partial" "$BACKUP_OUTGOING/.stamp.partial"
 }
 trap cleanup EXIT
+# Без этих ловушек SIGTERM (systemctl stop, перезагрузка) или SIGINT
+# завершают bash без очистки: остаются проверочный контейнер с копией базы
+# и .work-* с незашифрованным дампом, а на старых bash — и частичные файлы.
+# Коды — как у смерти от сигнала, systemd видит настоящий итог (#219).
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Открытая транзакция удерживает снимок, пока pg_dump не закончит.
 # Та же транзакция затем считает строки, даже если живая база уже изменилась.
