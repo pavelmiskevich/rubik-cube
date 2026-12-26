@@ -10,18 +10,33 @@ export const DNF = Number.POSITIVE_INFINITY;
 
 const PLUS_TWO_PENALTY_MS = 2000;
 
-/** WCA 9f2: averages are rounded to the nearest 0.01 s. */
-const AVERAGE_PRECISION_MS = 10;
+/** WCA 9f1/9f2: граница точности — до десяти минут сотые, от десяти минут секунды. */
+export const TEN_MINUTES_MS = 10 * 60 * 1000;
+
+/**
+ * WCA 9f1/9f2: записанный результат — время, усечённое до точности результата:
+ * сотые до десяти минут, целые секунды от десяти минут. Доли ниже точности
+ * в официальный результат не входят (A7b2). Усечение, а не округление:
+ * округляют только среднее (см. calculateAverage).
+ */
+export function recordedTimeMs(ms: number): number {
+  const unit = ms >= TEN_MINUTES_MS ? 1000 : 10;
+  return Math.floor(ms / unit) * unit;
+}
 
 /** Result of a solve in milliseconds, penalties applied, or DNF. */
 export function effectiveTime(solve: SolveResult): number {
   if (solve.isDNF) return DNF;
-  return solve.timeMs + (solve.isPlusTwo ? PLUS_TWO_PENALTY_MS : 0);
+  // Штраф ложится до усечения: точность выбирается по итоговому времени —
+  // «9:59.99 + 2» есть уже результат десяти минут и больше (9f2).
+  return recordedTimeMs(solve.timeMs + (solve.isPlusTwo ? PLUS_TWO_PENALTY_MS : 0));
 }
 
 /**
  * WCA average of the last `averageOf` solves: drop the single best and the
- * single worst, then take the mean of the rest.
+ * single worst, then take the mean of the rest — over recorded results
+ * (9f1/9f2), not raw milliseconds: five attempts shown as 10.00 must give
+ * an Ao5 of 10.00 (#179).
  *
  * `solves` must be in chronological order — the window is taken from the end.
  * Returns null when there are not enough solves yet, and DNF (Infinity) when
@@ -44,7 +59,10 @@ export function calculateAverage(solves: SolveResult[], averageOf: number): numb
   }
 
   const mean = counting.reduce((sum, time) => sum + time, 0) / counting.length;
-  return Math.round(mean / AVERAGE_PRECISION_MS) * AVERAGE_PRECISION_MS;
+  // WCA 9f1/9f2: среднее, в отличие от попытки, — округляют: до сотых ниже
+  // десяти минут и до секунд от десяти минут (X.50 идёт вверх, в X+1).
+  const unit = mean >= TEN_MINUTES_MS ? 1000 : 10;
+  return Math.round(mean / unit) * unit;
 }
 
 export function calculateAo5(solves: SolveResult[]): number | null {

@@ -1,8 +1,9 @@
-import { DNF } from "./statistics";
+import { DNF, TEN_MINUTES_MS } from "./statistics";
 
 /**
  * Speedcubing time formatting: `12.34` under a minute, `1:23.45` above it.
- * Milliseconds are truncated to centiseconds, the resolution the WCA uses.
+ * Milliseconds are truncated to centiseconds. From ten minutes the fraction
+ * disappears: WCA 9f1/9f2 record such results in whole seconds (A7b1).
  */
 export function formatSolveTime(ms: number | null): string {
   if (ms === null || Number.isNaN(ms)) return "-";
@@ -10,6 +11,11 @@ export function formatSolveTime(ms: number | null): string {
 
   const minutes = Math.floor(ms / 60000);
   const seconds = Math.floor((ms % 60000) / 1000);
+
+  if (ms >= TEN_MINUTES_MS) {
+    return `${minutes}:${seconds.toString().padStart(2, "0")}`;
+  }
+
   const centiseconds = Math.floor((ms % 1000) / 10);
   const fraction = centiseconds.toString().padStart(2, "0");
 

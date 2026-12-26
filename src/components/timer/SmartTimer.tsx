@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { saveSolve } from "@/actions/timer";
 import { formatSolveTime } from "@/lib/format";
+import { recordedTimeMs } from "@/lib/statistics";
 import type { TimerState } from "./workspaceState";
 
 /*
@@ -143,18 +144,29 @@ export default function SmartTimer({
     }
 
     const elapsed = performance.now() - startTimeRef.current;
+    // WCA 9f1: в историю и в базу уходит записанный результат — усечённый до
+    // точности, ровно тот, что показывает экран. Math.round отдавал 10_010,
+    // когда на экране ещё стояло 10.00 (#179).
+    const recorded = recordedTimeMs(elapsed);
     setState("STOPPED");
     updateDisplay(elapsed);
 
+    // Касание короче сотой — не результат: saveSolve по этой же причине
+    // отклоняет recorded <= 0 как «случайное касание» (#179). Отсечка стоит
+    // ПОСЛЕ setState/updateDisplay — экран человек уже видел, 0.00 и STOPPED
+    // остаются, — но ДО номера замера, истории и базы, чтобы фиктивная
+    // 0.00 не портила живые Ao5/Ao12 и не красила сохранение.
+    if (recorded <= 0) return;
+
     // До проверки canSave: живые средние нужны и тому, кто не вошёл.
     const attempt = ++attemptRef.current;
-    onSolveRef.current?.(Math.round(elapsed), attempt);
+    onSolveRef.current?.(recorded, attempt);
 
     if (!canSave) return;
 
     // A failed write used to disappear into console.error, leaving the solve
     // silently unrecorded while the UI showed a finished time.
-    saveSolve(Math.round(elapsed), scrambleRef.current, lessonSlugRef.current).then(
+    saveSolve(recorded, scrambleRef.current, lessonSlugRef.current).then(
       (result) => {
         if (result.success) {
           // Успех снимает сообщение, только если оно про эту сборку: поздний
