@@ -151,6 +151,13 @@ export default function SmartTimer({
     setState("STOPPED");
     updateDisplay(elapsed);
 
+    // Касание короче сотой — не результат: saveSolve по этой же причине
+    // отклоняет recorded <= 0 как «случайное касание» (#179). Отсечка стоит
+    // ПОСЛЕ setState/updateDisplay — экран человек уже видел, 0.00 и STOPPED
+    // остаются, — но ДО номера замера, истории и базы, чтобы фиктивная
+    // 0.00 не портила живые Ao5/Ao12 и не красила сохранение.
+    if (recorded <= 0) return;
+
     // До проверки canSave: живые средние нужны и тому, кто не вошёл.
     const attempt = ++attemptRef.current;
     onSolveRef.current?.(recorded, attempt);
