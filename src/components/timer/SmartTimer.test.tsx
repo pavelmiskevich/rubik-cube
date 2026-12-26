@@ -337,6 +337,86 @@ describe("SmartTimer: сохранение", () => {
   });
 });
 
+describe("SmartTimer: смена способа управления (#205)", () => {
+  it("первый старт пробелом после отпускания мыши вне таймера не теряется (#205)", async () => {
+    const user = userEvent.setup();
+    const onStateChange = jest.fn();
+    const onSolve = jest.fn();
+    render(<SmartTimer onStateChange={onStateChange} onSolve={onSolve} />);
+
+    // Старт и остановка мышью, но отпускание ушло за пределы таймера: до таймера
+    // оно не доходит, и таймер остаётся остановленным (STOPPED).
+    fireEvent.pointerDown(timer());
+    fireEvent.pointerUp(timer());
+    expect(state()).toBe("RUNNING");
+
+    now += 12_000;
+    fireEvent.pointerDown(timer());
+    expect(state()).toBe("STOPPED");
+    fireEvent.pointerLeave(timer());
+    fireEvent.pointerUp(document.body);
+    expect(state()).toBe("STOPPED");
+    await flush();
+    expect(onSolve.mock.calls).toEqual([[12000, 1]]);
+
+    // Теперь берёмся за пробел. Первое нажатие должно взвести (READY), а
+    // отпускание — запустить отсчёт (RUNNING), а не просто погасить результат.
+    await user.keyboard("[Space>]");
+    expect(state()).toBe("READY");
+    await user.keyboard("[/Space]");
+    expect(state()).toBe("RUNNING");
+
+    // Предыдущая попытка при этом записана ровно один раз.
+    expect(onSolve).toHaveBeenCalledTimes(1);
+  });
+
+  it("зажатый пробел-остановка с автоповтором не взводит новый замер (#205)", async () => {
+    const user = userEvent.setup();
+    render(<SmartTimer />);
+
+    // Полный цикл: старт пробелом, затем тем же пробелом останавливаем.
+    await user.keyboard("[Space>][/Space]");
+    now += 3_000;
+    await user.keyboard("[Space>]");
+    expect(state()).toBe("STOPPED");
+
+    // Держат пробел — автоповтор не должен взвести новую сборку из STOPPED.
+    fireEvent.keyDown(window, { code: "Space", key: " ", repeat: true });
+    fireEvent.keyDown(window, { code: "Space", key: " ", repeat: true });
+    expect(state()).toBe("STOPPED");
+  });
+
+  it("остановка KeyB с перекрывающимся пробелом не взводит новый замер (#202/#205)", async () => {
+    const user = userEvent.setup();
+    const onSolve = jest.fn();
+    render(<SmartTimer onSolve={onSolve} />);
+
+    await user.keyboard("[Space>][/Space]");
+    expect(state()).toBe("RUNNING");
+
+    // Двуручная остановка: KeyB срабатывает на миллисекунды раньше и
+    // удерживается, пробел приходит следом, пока KeyB ещё зажата.
+    now += 3_000;
+    fireEvent.keyDown(window, { code: "KeyB", key: "b", repeat: false });
+    expect(state()).toBe("STOPPED");
+    expect(shown()).toBe("3.00");
+    expect(onSolve).toHaveBeenCalledTimes(1);
+
+    // Пробел поверх зажатой клавиши остановки не взводит таймер и не
+    // стирает показанный результат.
+    fireEvent.keyDown(window, { code: "Space", key: " ", repeat: false });
+    expect(state()).toBe("STOPPED");
+    expect(shown()).toBe("3.00");
+    expect(onSolve).toHaveBeenCalledTimes(1);
+
+    // Отпускание пробела не запускает ложный замер; KeyB до конца
+    // сценария не отпускалась.
+    fireEvent.keyUp(window, { code: "Space", key: " " });
+    expect(state()).not.toBe("RUNNING");
+    expect(onSolve).toHaveBeenCalledTimes(1);
+  });
+});
+
 /*
   #207: задержка ответа сохранения развязывает отказ с попыткой. Сообщение
   обязано называть свой замер — и не исчезать от чужого успеха.
