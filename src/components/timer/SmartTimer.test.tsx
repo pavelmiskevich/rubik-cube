@@ -305,6 +305,79 @@ describe("SmartTimer: касание", () => {
     expect(saveSolveMock).toHaveBeenCalledTimes(2);
   });
 
+  /*
+    Утечка pointerId: браузер не присылает pointerup после blur/contextmenu,
+    поэтому указатель оттуда остаётся в pressedRef и блокирует каждый
+    следующий тап (у тача pointerId каждый раз новый).
+  */
+  it("после blur обычный тап снова работает: утечка pointerId не блокирует старт", () => {
+    render(<SmartTimer />);
+
+    fireEvent.pointerDown(timer(), { pointerId: 1 });
+    expect(state()).toBe("READY");
+    fireEvent.blur(window);
+
+    fireEvent.pointerDown(timer(), { pointerId: 2 });
+    fireEvent.pointerUp(timer(), { pointerId: 2 });
+    expect(state()).toBe("RUNNING");
+  });
+
+  it("после contextmenu обычный тап снова работает: утечка pointerId не блокирует старт", () => {
+    render(<SmartTimer />);
+
+    fireEvent.pointerDown(timer(), { pointerId: 1 });
+    expect(state()).toBe("READY");
+    fireEvent.contextMenu(window);
+
+    fireEvent.pointerDown(timer(), { pointerId: 2 });
+    fireEvent.pointerUp(timer(), { pointerId: 2 });
+    expect(state()).toBe("RUNNING");
+  });
+
+  it("pointercancel снимает указатель: следующий тап работает", () => {
+    render(<SmartTimer />);
+
+    fireEvent.pointerDown(timer(), { pointerId: 1 });
+    expect(state()).toBe("READY");
+    fireEvent.pointerCancel(window, { pointerId: 1 });
+
+    fireEvent.pointerDown(timer(), { pointerId: 2 });
+    fireEvent.pointerUp(timer(), { pointerId: 2 });
+    expect(state()).toBe("RUNNING");
+  });
+
+  it("не-основная кнопка мыши не участвует в касаниях и не занимает pressedRef", () => {
+    render(<SmartTimer />);
+
+    fireEvent.pointerDown(timer(), { pointerId: 9, button: 2 });
+    expect(state()).toBe("IDLE");
+
+    fireEvent.pointerDown(timer(), { pointerId: 10, button: 0 });
+    expect(state()).toBe("READY");
+    fireEvent.pointerUp(timer(), { pointerId: 10, button: 0 });
+    expect(state()).toBe("RUNNING");
+  });
+
+  it("тап останавливает RUNNING, даже когда другой палец ещё удерживается (#202)", async () => {
+    const onSolve = jest.fn();
+    render(<SmartTimer onSolve={onSolve} />);
+
+    // Палец на таймере взводит его; старт даёт пробел, пока палец держат.
+    fireEvent.pointerDown(timer(), { pointerId: 1 });
+    fireEvent.keyDown(window, { code: "Space", key: " " });
+    fireEvent.keyUp(window, { code: "Space", key: " " });
+    expect(state()).toBe("RUNNING");
+
+    now += 7_000;
+    // Второй палец касается таймера, пока первый ещё на экране.
+    fireEvent.pointerDown(timer(), { pointerId: 2 });
+    expect(state()).toBe("STOPPED");
+
+    await flush();
+    expect(onSolve.mock.calls).toEqual([[7000, 1]]);
+    expect(saveSolveMock).toHaveBeenCalledTimes(1);
+  });
+
   it("уход курсора при подготовке к старту отменяет старт и после отпускания снаружи (#196)", () => {
     render(<SmartTimer />);
 
