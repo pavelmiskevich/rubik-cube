@@ -155,33 +155,38 @@ fi
 
 # 5. Чистятся только образы этого проекта: текущий и предыдущий остаются для
 # отката. Общий docker image prune задел бы соседей. Повтор того же SHA не
-# чистит ничего: иначе вместе с «предыдущим», то есть им же, ушёл бы образ
-# настоящей прежней версии.
+# снимает именованные теги: иначе вместе с «предыдущим», то есть им же, ушёл
+# бы образ настоящей прежней версии. Снятие тега образ не удаляет, поэтому
+# сравниваем по тегам, а не по ID: тег вне keep снимаем, даже если его образ
+# по-прежнему носит сохраняемый тег.
 if [[ "$previous" != "$sha" ]]; then
   keep=" $sha migrate-$sha "
   if [[ -n "$previous" ]]; then
     keep+="$previous migrate-$previous "
   fi
-  # Переразметка тега в реестре (перезапуск выкладки или откат через
-  # workflow_dispatch с пересборкой тех же SHA) оставляет прежний локальный
-  # образ под адресом проекта с тегом <none>: он держится за digest-ссылку.
-  # Удалить его как "$IMAGE:<none>" нельзя — docker падает с invalid
-  # reference format, ошибка глохнет, и гигабайты висели на диске с каждой
-  # такой выкладкой (#218). Безымянные чистим по ID, но только если этот же
-  # ID не носит сохраняемый тег — иначе ушёл бы нужный образ.
   image_list=$(docker images "$IMAGE" --format '{{.Tag}} {{.ID}}')
-  keep_ids=" "
   while read -r tag id; do
-    [[ -n "${tag:-}" && "$keep" == *" $tag "* ]] && keep_ids+="$id "
-  done <<<"$image_list"
-  while read -r tag id; do
-    [[ -z "${tag:-}" || "$keep" == *" $tag "* || "$keep_ids" == *" $id "* ]] && continue
-    if [[ "$tag" == "<none>" ]]; then
-      docker image rm "$id" >/dev/null 2>&1 || true
-    else
-      docker image rm "$IMAGE:$tag" >/dev/null 2>&1 || true
-    fi
+    [[ -z "${tag:-}" || "$tag" == "<none>" || "$keep" == *" $tag "* ]] && continue
+    docker image rm "$IMAGE:$tag" >/dev/null 2>&1 || true
   done <<<"$image_list"
 fi
+
+# Переразметка тега в реестре (перезапуск выкладки или откат через
+# workflow_dispatch с пересборкой тех же SHA) оставляет прежний локальный
+# образ под адресом проекта с тегом <none>: он держится за digest-ссылку.
+# Удалить его как "$IMAGE:<none>" нельзя — docker падает с invalid
+# reference format, ошибка глохнет, и гигабайты висели на диске с каждой
+# такой выкладкой (#218). Поэтому <none> чистим всегда, включая повтор
+# того же SHA: собираем ID всех оставшихся именованных тегов и по ID
+# удаляем только <none> вне этого списка — иначе ушёл бы нужный образ.
+image_list=$(docker images "$IMAGE" --format '{{.Tag}} {{.ID}}')
+tagged_ids=" "
+while read -r tag id; do
+  [[ -n "${tag:-}" && "$tag" != "<none>" ]] && tagged_ids+="$id "
+done <<<"$image_list"
+while read -r tag id; do
+  [[ "$tag" != "<none>" || "$tagged_ids" == *" $id "* ]] && continue
+  docker image rm "$id" >/dev/null 2>&1 || true
+done <<<"$image_list"
 
 echo "Выложен $sha"
