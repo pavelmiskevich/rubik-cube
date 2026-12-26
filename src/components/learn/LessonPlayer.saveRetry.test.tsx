@@ -78,6 +78,35 @@ const TOTAL = parseSequence(NOTATION.steps[LAST - 1].algorithm).length;
 /** Дать доиграть поворотам и ответам серверного действия. */
 const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 10)));
 
+interface Deferred {
+  resolve: (value: unknown) => void;
+}
+
+/**
+ * Сервер, отвечающий по расписанию теста: каждая отправка висит, пока тест
+ * сам не ответит на неё. Так видно, что и в какой момент уходит на сервер.
+ */
+function deferredServer() {
+  const pending: Deferred[] = [];
+  return {
+    impl: () => {
+      let resolve!: (value: unknown) => void;
+      const promise = new Promise<unknown>((r) => {
+        resolve = r;
+      });
+      pending.push({ resolve });
+      return promise;
+    },
+    /** Ответить на отправку с номером index (с нуля) и доиграть ответ хуку. */
+    async respond(index: number, value: unknown) {
+      await act(async () => {
+        pending[index].resolve(value);
+      });
+      await settle();
+    },
+  };
+}
+
 const currentStep = () =>
   within(screen.getByRole("list", { name: "Шаги урока" }))
     .getAllByRole("button")
@@ -194,5 +223,128 @@ describe("вошедший: ошибка записи не мешает заня
     expect(currentStep()).toMatch(/^1\./);
     expect(screen.getByTestId("lesson-cube")).toBeTruthy();
     expect(saveFailedNote()).toBeNull();
+  });
+});
+
+/*
+  Замечания владельца к `a1674a3` (#181):
+  1. «Сохранить ещё раз» во время отправки нового шага уходила устаревшая
+     запись — и откатывала шаг в аккаунте назад;
+  2. кнопка повтора не блокировалась на время запроса, серия кликов жрёт
+     лимит частоты (120/мин);
+  3. оптимистичный lastRef не пускал новую запись завершения после отказа и
+     «Сначала» — при исправлении важно не потерять флаг завершения при
+     переходе на другой шаг.
+*/
+
+const retryButton = () =>
+  within(saveFailedNote()!).getByRole("button", { name: "Сохранить ещё раз" });
+
+/** Дойти последним шагом до отказа: запись завершения сервер отбивает. */
+async function reachRefusedCompletion(user: UserEvent) {
+  mockSave.mockResolvedValue({ success: true });
+  render(<LessonPlayer lesson={NOTATION} signedIn initialProgress={null} />);
+  await settle();
+  await user.click(screen.getByRole("button", { name: new RegExp(`^${LAST}\\. `) }));
+  await settle();
+  // Дальше сервер отбивает: завершение до аккаунта не доходит.
+  mockSave.mockResolvedValue({ success: false, error: "Не удалось сохранить прогресс" });
+  await user.click(screen.getByRole("button", { name: "Играть" }));
+  for (let i = 0; i < TOTAL + 2; i++) await settle();
+  expect(saveFailedNote()).toBeTruthy();
+  expect(screen.queryByTestId("lesson-completed")).toBeNull();
+}
+
+describe("вошедший: повтор и запись завершения по замечаниям ревью (#181)", () => {
+  it("повтор во время отправки нового шага не отправляет устаревшую запись", async () => {
+    const server = deferredServer();
+    mockSave.mockImplementation(server.impl);
+    const user = userEvent.setup();
+    render(<LessonPlayer lesson={NOTATION} signedIn initialProgress={null} />);
+    await settle();
+
+    // Шаг 1 (индекс 1) отбит: сообщение висит, повтор доступен.
+    await user.click(screen.getByRole("button", { name: /^2\. / }));
+    expect(mockSave).toHaveBeenLastCalledWith(NOTATION.slug, 1, false);
+    await server.respond(0, { success: false, error: "Не удалось сохранить прогресс" });
+    expect(retryButton().disabled).toBe(false);
+
+    // Переход на шаг 2: его отправка в полёте. Прежний повтор недоступен…
+    await user.click(screen.getByRole("button", { name: /^3\. / }));
+    expect(mockSave).toHaveBeenLastCalledWith(NOTATION.slug, 2, false);
+    expect(mockSave).toHaveBeenCalledTimes(2);
+    expect(retryButton().disabled).toBe(true);
+    // …а click по нему не отправляет устаревший шаг 1, который откатил бы
+    // шаг 2 в аккаунте назад.
+    await user.click(retryButton());
+    expect(mockSave).toHaveBeenCalledTimes(2);
+
+    // Шаг 2 тоже отбит — повтор отправляет именно его.
+    await server.respond(1, { success: false, error: "Не удалось сохранить прогресс" });
+    expect(retryButton().disabled).toBe(false);
+    await user.click(retryButton());
+    expect(mockSave).toHaveBeenCalledTimes(3);
+    expect(mockSave).toHaveBeenLastCalledWith(NOTATION.slug, 2, false);
+
+    await server.respond(2, { success: true });
+    expect(saveFailedNote()).toBeNull();
+  });
+
+  it("двойной клик «Сохранить ещё раз» во время запроса — ровно одна отправка", async () => {
+    const server = deferredServer();
+    mockSave.mockImplementation(server.impl);
+    const user = userEvent.setup();
+    render(<LessonPlayer lesson={NOTATION} signedIn initialProgress={null} />);
+    await settle();
+
+    await user.click(screen.getByRole("button", { name: /^2\. / }));
+    await server.respond(0, { success: false, error: "Слишком часто — попробуйте через 40 с" });
+
+    // Сообщение видно, кнопка доступна — нажимаем повтор.
+    expect(saveFailedNote()!.textContent).toMatch(/Прогресс аккаунта не сохранён/);
+    expect(retryButton().disabled).toBe(false);
+    await user.click(retryButton());
+    expect(mockSave).toHaveBeenCalledTimes(2);
+
+    // Пока повтор в полёте, кнопка не нажимаема, а сообщение остаётся на
+    // месте — второй клик того же запроса не расходует.
+    expect(retryButton().disabled).toBe(true);
+    expect(saveFailedNote()!.textContent).toMatch(/Прогресс аккаунта не сохранён/);
+    await user.click(retryButton());
+    expect(mockSave).toHaveBeenCalledTimes(2);
+
+    await server.respond(1, { success: true });
+    expect(saveFailedNote()).toBeNull();
+  });
+
+  it("отказ завершения: «Сначала» и повторное прохождение последнего шага шлют новую запись", async () => {
+    const user = userEvent.setup();
+    await reachRefusedCompletion(user);
+    const callsBefore = mockSave.mock.calls.length;
+
+    // Не повтор кнопкой, а «Сначала» и проигрывание последнего шага заново.
+    await user.click(screen.getByRole("button", { name: "Сначала" }));
+    await settle();
+    await user.click(screen.getByRole("button", { name: "Играть" }));
+    for (let i = 0; i < TOTAL + 2; i++) await settle();
+
+    // Завершение достигнуто здесь, но в аккаунте его нет — запись уходит заново.
+    expect(mockSave.mock.calls.length).toBeGreaterThan(callsBefore);
+    expect(mockSave).toHaveBeenLastCalledWith(NOTATION.slug, LAST - 1, true);
+    // Пока сервер не подтвердил — отметки по-прежнему нет.
+    expect(screen.queryByTestId("lesson-completed")).toBeNull();
+  });
+
+  it("отказ завершения: переход на другой шаг отправляет флаг завершения, не теряя его", async () => {
+    const user = userEvent.setup();
+    await reachRefusedCompletion(user);
+    const callsBefore = mockSave.mock.calls.length;
+
+    await user.click(screen.getByRole("button", { name: /^2\. / }));
+    await settle();
+
+    // Запись про шаг 2, но с завершением: достигнутое здесь отказ не стирает.
+    expect(mockSave).toHaveBeenCalledTimes(callsBefore + 1);
+    expect(mockSave).toHaveBeenLastCalledWith(NOTATION.slug, 1, true);
   });
 });
