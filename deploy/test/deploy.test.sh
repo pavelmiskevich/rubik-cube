@@ -275,6 +275,41 @@ expected=$(printf '%s\n' "$E" "migrate-$E" "$L" "migrate-$L" | sort | tr '\n' ' 
 [[ "$tags" == "$expected" ]] || fail "после выкладки E остались образы: $tags"
 ok "<none> проекта удалён, чужой образ и прежний L на месте"
 
+echo "Повторная выкладка того же SHA"
+# Главный сценарий #218 через workflow_dispatch: текущий релиз выкладывается
+# повторно (previous == sha), образы пересобираются с новым digest, а прежний
+# локальный образ остаётся <none>. Очистка <none> обязана срабатывать и здесь,
+# но именованные теги текущего E и прежнего L при этом сохраняться.
+docker build -q -t "$registry/rubik-cube:orphan2" - >/dev/null <<'EOF'
+FROM busybox:1.36.1
+RUN touch /orphan2
+EOF
+orphan2_digest=$(docker push "$registry/rubik-cube:orphan2" | sed -n 's/.*digest: \(sha256:[0-9a-f]*\).*/\1/p')
+[[ -n "$orphan2_digest" ]] || fail "push не выдал digest прежней сборки orphan2"
+docker pull -q "$registry/rubik-cube:orphan2" >/dev/null
+orphan2=$(docker images -q "$registry/rubik-cube:orphan2")
+docker build -q -t "$registry/rubik-cube:orphan2" - >/dev/null <<'EOF'
+FROM busybox:1.36.1
+RUN touch /new-digest2
+EOF
+docker push -q "$registry/rubik-cube:orphan2" >/dev/null
+docker pull -q "$registry/rubik-cube:orphan2" >/dev/null
+docker pull -q "$registry/rubik-cube@$orphan2_digest" >/dev/null
+grep -qx '<none>' < <(docker images "$registry/rubik-cube" --format '{{.Tag}}') \
+  || fail "стенд не создал <none>-образ проекта для повторной выкладки"
+deploy "$E"
+[[ $status -eq 0 ]] || fail "повторная выкладка E упала (код $status)"
+[[ "$(served)" == "ok E" ]] || fail "после повторной выкладки отвечает не E: $(served)"
+docker image inspect "$orphan2" >/dev/null 2>&1 \
+  && fail "осиротевший <none>-образ проекта остался при повторной выкладке того же SHA"
+docker image inspect "$stray" >/dev/null 2>&1 \
+  || fail "повторная выкладка удалила чужой <none>-образ"
+for keep_tag in "$E" "migrate-$E" "$L" "migrate-$L"; do
+  docker image inspect "$registry/rubik-cube:$keep_tag" >/dev/null 2>&1 \
+    || fail "повторная выкладка E потеряла именованный тег $keep_tag"
+done
+ok "при previous == sha: <none> проекта удалён, теги E и прежнего L сохранены"
+
 echo "Сбой первой выкладки"
 # image.env нет совсем — так выглядит первая выкладка нового каталога. Если
 # приложение не поднялось, откатывать не на чего, но тег в image.env уже
