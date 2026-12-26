@@ -358,6 +358,23 @@ describe("SmartTimer: касание", () => {
     expect(state()).toBe("RUNNING");
   });
 
+  /*
+    Мышиный аккорд: ЛКМ взводит, ПКМ нажата поверх, ЛКМ отпущена при зажатой
+    ПКМ — pointerup за это не приходит; единственный pointerup аккорда уходит
+    с button=2 при отпускании ПКМ. Отпускание обязано сработать и по нему:
+    иначе переход READY→RUNNING теряется и таймер остаётся взведённым.
+  */
+  it("аккорд ЛКМ+ПКМ: отпускание с button=2 всё равно завершает взвод в старт", () => {
+    render(<SmartTimer />);
+
+    fireEvent.pointerDown(timer(), { pointerId: 1, button: 0 });
+    expect(state()).toBe("READY");
+    fireEvent.pointerDown(timer(), { pointerId: 1, button: 2 });
+    expect(state()).toBe("READY");
+    fireEvent.pointerUp(timer(), { pointerId: 1, button: 2 });
+    expect(state()).toBe("RUNNING");
+  });
+
   it("тап останавливает RUNNING, даже когда другой палец ещё удерживается (#202)", async () => {
     const onSolve = jest.fn();
     render(<SmartTimer onSolve={onSolve} />);
