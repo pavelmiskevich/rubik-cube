@@ -52,6 +52,7 @@ const googleButton = () => screen.queryByRole("button", { name: "Войти че
 
 const NETWORK_ERROR = "Не получилось связаться с сайтом, попробуйте ещё раз";
 const TOO_MANY_ATTEMPTS = "Слишком много попыток. Попробуйте позже.";
+const GENERIC_ERROR = "Что-то пошло не так";
 
 /** Так клиент видит успешный callback: в разобранном адресе ошибки нет. */
 const SIGNED_IN = {
@@ -166,6 +167,60 @@ describe("LoginForm: вход почтой и паролем (#213)", () => {
       expect(screen.getByRole("alert").textContent).toBe("Неверный email или пароль")
     );
     expect(push).not.toHaveBeenCalled();
+  });
+
+  it("прочая ошибка входа — общее сообщение, а не неверный пароль", async () => {
+    // Сбой внутри проверки учётных данных библиотека показывает кодом
+    // Configuration без кода лимита; показывать его неверным паролем нельзя.
+    signIn.mockResolvedValue({
+      error: "Configuration",
+      code: undefined,
+      status: 200,
+      ok: true,
+      url: null,
+    });
+    render(<LoginForm google={false} />);
+    await fillAndSubmit();
+
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(GENERIC_ERROR));
+    expect(push).not.toHaveBeenCalled();
+    expect(getSession).not.toHaveBeenCalled();
+  });
+
+  it("ошибка CallbackRouteError — тоже общее сообщение", async () => {
+    signIn.mockResolvedValue({
+      error: "CallbackRouteError",
+      code: undefined,
+      status: 200,
+      ok: true,
+      url: null,
+    });
+    render(<LoginForm google={false} />);
+    await fillAndSubmit();
+
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(GENERIC_ERROR));
+    expect(push).not.toHaveBeenCalled();
+    expect(getSession).not.toHaveBeenCalled();
+  });
+
+  it("signIn вернул undefined — общее сообщение и без перехода на профиль", async () => {
+    signIn.mockResolvedValue(undefined);
+    render(<LoginForm google={false} />);
+    await fillAndSubmit();
+
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(GENERIC_ERROR));
+    expect(push).not.toHaveBeenCalled();
+    expect(getSession).not.toHaveBeenCalled();
+  });
+
+  it("signIn вернул ok:false без ошибки — общее сообщение и без перехода", async () => {
+    signIn.mockResolvedValue({ ok: false, error: undefined, status: 500, url: null });
+    render(<LoginForm google={false} />);
+    await fillAndSubmit();
+
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(GENERIC_ERROR));
+    expect(push).not.toHaveBeenCalled();
+    expect(getSession).not.toHaveBeenCalled();
   });
 
   it("соединение сброшено — русское сообщение и кнопка снова активна (#137)", async () => {
