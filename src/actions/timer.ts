@@ -4,7 +4,7 @@ import { auth } from "@/auth";
 import { PENALTY_FLAGS, isSolvePenalty, type SolvePenalty } from "@/lib/penalty";
 import { prisma } from "@/lib/prisma";
 import { solveLessonSlug } from "@/lib/practiceLesson";
-import { rateLimit } from "@/lib/rate-limit";
+import { rateLimit, rateLimitAll } from "@/lib/rate-limit";
 import {
   SOLVE_BURST,
   SOLVE_EDIT,
@@ -59,15 +59,13 @@ export async function saveSolve(
 
   // Лимиты частоты — по пользователю (#126): без них вошедший человек
   // циклом записал бы миллионы строк в базу на общем сервере.
-  // Оба окна смотрим за один проход: когда часовое исчерпано, отклонённые
-  // вызовы расходуют burst, и на одиннадцатом человек услышал бы «10 с»
-  // вместо реального остатка часа (#223).
-  let retryAfterMs = 0;
-  for (const [name, window] of [["burst", SOLVE_BURST], ["hour", SOLVE_HOURLY]] as const) {
-    const verdict = rateLimit(`solve:${name}:${userId}`, window);
-    if (!verdict.allowed) retryAfterMs = Math.max(retryAfterMs, verdict.retryAfterMs);
-  }
-  if (retryAfterMs > 0) return { success: false, error: tooFrequent(retryAfterMs) };
+  // Оба окна проверяются и тратятся одним помощником: отказ одного окна
+  // не тратит квоту другого, а отказ возвращает максимальный остаток (#223).
+  const verdict = rateLimitAll([
+    { key: `solve:burst:${userId}`, ...SOLVE_BURST },
+    { key: `solve:hour:${userId}`, ...SOLVE_HOURLY },
+  ]);
+  if (!verdict.allowed) return { success: false, error: tooFrequent(verdict.retryAfterMs) };
 
   let id: string;
   try {

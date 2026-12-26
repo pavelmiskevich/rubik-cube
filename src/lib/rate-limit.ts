@@ -59,6 +59,45 @@ export function rateLimit(
   return { allowed: true, retryAfterMs: 0 };
 }
 
+/** Одно окно в наборе для {@link rateLimitAll}. */
+export type RateLimitWindow = { key: string; limit: number; windowMs: number };
+
+function liveBucket(key: string, now: number): Bucket | undefined {
+  const bucket = buckets.get(key);
+  return bucket && bucket.expiresAt > now ? bucket : undefined;
+}
+
+function spendOne(key: string, windowMs: number, now: number): void {
+  const bucket = buckets.get(key);
+  if (!bucket || bucket.expiresAt <= now) {
+    if (buckets.size >= MAX_BUCKETS) sweep(now);
+    buckets.set(key, { count: 1, expiresAt: now + windowMs });
+    return;
+  }
+  bucket.count += 1;
+}
+
+/**
+ * Несколько окон за один проход с единым `Date.now()`: сначала все окна
+ * проверяются без траты, и только если разрешены все, тратятся все. Отказ
+ * одного окна не сжигает квоту остальных; отказ возвращает максимальный
+ * `retryAfterMs` среди отказавших окон (#223).
+ */
+export function rateLimitAll(windows: readonly RateLimitWindow[]): RateLimitResult {
+  const now = Date.now();
+  let retryAfterMs = 0;
+  for (const { key, limit } of windows) {
+    const live = liveBucket(key, now);
+    if (live && live.count >= limit) {
+      retryAfterMs = Math.max(retryAfterMs, live.expiresAt - now);
+    }
+  }
+  if (retryAfterMs > 0) return { allowed: false, retryAfterMs };
+
+  for (const { key, windowMs } of windows) spendOne(key, windowMs, now);
+  return { allowed: true, retryAfterMs: 0 };
+}
+
 /*
   The three calls below split rateLimit() in two, for limits that count only
   failures: check before the attempt without spending it, record the failure
