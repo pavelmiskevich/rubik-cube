@@ -423,8 +423,11 @@ describe("TrainerBoard: гонки ходов (ревью #268)", () => {
     });
     // Доигрываем с запасом: на подмене четверти идут параллельно, в настоящем
     // кубе их сериализует SliceQueue — важен порядок постановки в очередь.
+    // Асинхронная прокрутка таймеров — как в браузере: каждый конец поворота
+    // доигрывает до следующего, иначе сверка «check» застала бы очередь
+    // опознаний пустой и flags desynced вспыхнул бы на ровном месте.
     await act(async () => {
-      jest.advanceTimersByTime(1500);
+      await jest.advanceTimersByTimeAsync(1500);
     });
 
     // Физически куб крутит R, R, U — R2 не расслоился чужой гранью.
@@ -452,7 +455,7 @@ describe("TrainerBoard: гонки ходов (ревью #268)", () => {
     journal.turns.length = 0; // с этого момента — только повороты нового куба
 
     await act(async () => {
-      jest.advanceTimersByTime(2000);
+      await jest.advanceTimersByTimeAsync(2000);
     });
 
     // Снятое продолжение R2 не крутит новый куб…
@@ -485,7 +488,7 @@ describe("TrainerBoard: гонки ходов (ревью #268)", () => {
     // раньше) и не имеет права гасить busy операции №2: пока №2 идёт, кнопка
     // «Перемешать» остаётся недоступной.
     await act(async () => {
-      jest.advanceTimersByTime(350);
+      await jest.advanceTimersByTimeAsync(350);
     });
     expect(scrambleButton().disabled).toBe(true);
     // Снятый скрамбл №1 при этом ничего не записал.
@@ -500,7 +503,7 @@ describe("TrainerBoard: гонки ходов (ревью #268)", () => {
       faceButton("U").click();
     });
     await act(async () => {
-      jest.advanceTimersByTime(400);
+      await jest.advanceTimersByTimeAsync(400);
     });
     expect(movesLine().textContent).toBe("U");
 
@@ -519,13 +522,25 @@ describe("TrainerBoard: гонки ходов (ревью #268)", () => {
       expect(button.disabled).toBe(true);
     }
 
-    // R2 (400→1000 мс) доигрывает, отмена ждёт очередь, а не фиксированные 450.
+    // Пока R2 доигрывает (t=700), отмена уже висит на busy, а её таймер
+    // (t=850) спит. Прокручиваем время отдельными act: на границе каждого
+    // React доигрывает commit и пассивные эффекты, и movesRef свежеет до
+    // пробуждения отмены — как в браузере, где между этими событиями всегда
+    // есть кадры отрисовки.
     await act(async () => {
-      jest.advanceTimersByTime(1200);
+      await jest.advanceTimersByTimeAsync(300); // R2 доиграл, «R2» в строке
+    });
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(150); // таймер отмены: ждёт очередь, снимает R2
+    });
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(400); // обратный R2 доигрывает, сверка чистая
     });
 
-    // Отменён именно R2: куб физически U, R, R, R′ — модель в тех же «U».
-    expect(journal.turns).toEqual(["y1-", "x1-", "x1-", "x1+"]);
+    // Отменён именно R2, а не U: после «U, R, R» куб докрутил обратный к R2
+    // ход — пол-оборота он сам себе обратный, значит ещё две четверти R.
+    // Модель осталась в «U».
+    expect(journal.turns).toEqual(["y1-", "x1-", "x1-", "x1-", "x1-"]);
     expect(movesLine().textContent).toBe("U");
     expect(statusLine().textContent).not.toContain("средним слоем");
   });

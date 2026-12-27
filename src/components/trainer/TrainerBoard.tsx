@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import RubiksCube, { type RubiksCubeRef } from "@/components/cube/RubiksCube";
-import { playSequence, type SliceRotator } from "@/lib/cube/bridge";
+import { sliceTurnsForMove, type SliceRotator } from "@/lib/cube/bridge";
 import {
   applySequence,
   formatSequence,
@@ -29,6 +29,11 @@ import { initialTrainerSession, trainerSessionReducer } from "./trainerSession";
   промисов. Строка ходов пишется по завершению поворотов, а не по нажатию:
   очередь куба сериализует и жесты, и программные ходы, и порядок завершения —
   единственный порядок, в котором картинка и строка не расходятся.
+
+  Порядок очередями держится и в гонках (ревью #268): ход ставится в очередь
+  куба целиком за один тик (playMove), продолжения снятого сбросом хода
+  проверяют поколение куба (ownRotate), а отмена дожидается опустошения
+  очереди собственных ходов и блокирует кнопки на время операции.
 */
 const FACES: { face: Face; name: string }[] = [
   { face: "U", name: "верхнюю" },
@@ -71,6 +76,23 @@ const GESTURE_SETTLE_MS = 450;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * Один ход — целиком в очередь куба: все его четверти ставятся синхронно,
+ * подряд, до первого await.
+ *
+ * playSequence ставил бы вторую четверть R2 только после разрешения первой,
+ * и в разрыв успевал вклиниться другой ход: куб физически крутил R → U → R,
+ * а модель молча писала U → R2 (ревью #268). Очередь куба — FIFO, и кто что
+ * поставил раньше, тот и играет; синхронная постановка это и гарантирует.
+ */
+function playMove(rotate: SliceRotator, move: Move, duration?: number): Promise<unknown> {
+  return Promise.all(
+    sliceTurnsForMove(move).map((sliceTurn) =>
+      rotate(sliceTurn.axis, sliceTurn.index, sliceTurn.direction, duration)
+    )
+  );
+}
+
 export default function TrainerBoard() {
   const cubeRef = useRef<RubiksCubeRef | null>(null);
   /*
@@ -94,13 +116,42 @@ export default function TrainerBoard() {
 
   const { generation } = session;
 
-  // Актуальные поколения и ходы для продолжений, просыпающихся после пауз.
+  /*
+    Актуальные поколения и ходы для продолжений, просыпающихся после пауз.
+    Поколение дублируется в ref и поднимается синхронно в reset: продолжения
+    снятых операций просыпаются микрозадачами сразу после клика, раньше
+    пассивных эффектов, и защита по поколению обязана видеть новый номер.
+  */
   const generationRef = useRef(generation);
   const movesRef = useRef(session.moves);
   useEffect(() => {
     generationRef.current = generation;
     movesRef.current = session.moves;
   });
+
+  /*
+    busy — в ref синхронно с setBusy: клавиатурный обработчик и защита от
+    двойного запуска должны видеть состояние в тот же тик, не дожидаясь
+    перерисовки.
+  */
+  const busyRef = useRef(false);
+  const markBusy = (value: boolean) => {
+    busyRef.current = value;
+    setBusy(value);
+  };
+
+  // Промис последнего запущенного собственного хода: отмена ждёт его, а не
+  // наугад выбранную паузу. Очередь куба FIFO, поэтому более ранние ходы
+  // завершаются раньше последнего — ждать хвост значит ждать всю очередь.
+  const ownTail = useRef<Promise<unknown>>(Promise.resolve());
+  // Таймер отмены — через ref, чтобы сброс и размонтирование его гасили.
+  const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (undoTimer.current !== null) clearTimeout(undoTimer.current);
+    },
+    []
+  );
 
   /*
     Обработчики куба стабильны в пределах поколения (требование RubiksCube:
@@ -119,54 +170,75 @@ export default function TrainerBoard() {
     [generation]
   );
 
-  // Наш четвертной поворот: после разрешения промиса он опознан (own-quarter).
+  /*
+    Наш четвертной поворот: после разрешения промиса он опознан (own-quarter).
+    Сброс снимает куб в любой момент, поэтому поколение проверяется дважды —
+    до передачи поворота кубу и перед own-quarter: снятое продолжение старого
+    R2 не должно ни повернуть новый куб, ни принести в его сессию конец
+    поворота, которого тот не делал (иначе свежий куб рождается desynced).
+  */
   const ownRotate = useMemo<SliceRotator>(
-    () => (axis, index, direction, duration) =>
-      (cubeRef.current?.rotateSlice(axis, index, direction, duration) ?? Promise.resolve()).then(
-        () => dispatch({ type: "own-quarter", generation })
-      ),
+    () => (axis, index, direction, duration) => {
+      const cube = generationRef.current === generation ? cubeRef.current : null;
+      if (!cube) return Promise.resolve();
+      return cube.rotateSlice(axis, index, direction, duration).then(() => {
+        if (generationRef.current === generation) dispatch({ type: "own-quarter", generation });
+      });
+    },
     [generation]
   );
 
-  const turn = (move: Move) => {
-    // Куб грузится чанком: до готовности кнопки нет (см. cubeReady), но и здесь
-    // проверка на месте — без куба нечего и начинать.
-    if (!cubeRef.current) return;
-    void playSequence(ownRotate, [move]).then(() =>
-      dispatch({ type: "own-move", generation, move })
-    );
-  };
+  const turn = useCallback(
+    (move: Move) => {
+      // Куб грузится чанком: до готовности кнопки нет (см. cubeReady), но и здесь
+      // проверка на месте — без куба нечего и начинать.
+      if (!cubeRef.current) return;
+      // Хвост для отмены: обе четверти хода и запись хода в строку.
+      ownTail.current = playMove(ownRotate, move).then(() =>
+        dispatch({ type: "own-move", generation, move })
+      );
+    },
+    [generation, ownRotate]
+  );
 
   const runScramble = async () => {
-    if (busy || !cubeRef.current) return;
+    if (busyRef.current || !cubeRef.current) return;
     const notation = generateScramble(SCRAMBLE_LENGTH);
     setScramble(notation);
-    setBusy(true);
+    markBusy(true);
     try {
       await sleep(GESTURE_SETTLE_MS);
       for (const move of parseSequence(notation)) {
         // Сброс в середине перемешивания: куб снят, остаток скрамбла не играем.
         if (generationRef.current !== generation || !cubeRef.current) return;
-        await playSequence(ownRotate, [move], SCRAMBLE_DURATION);
+        await playMove(ownRotate, move, SCRAMBLE_DURATION);
         dispatch({ type: "own-move", generation, move });
       }
     } finally {
-      setBusy(false);
+      // Сброс уже опустил busy у нового куба — старый скрамбл его не трогает,
+      // иначе он снял бы busy посреди новой операции.
+      if (generationRef.current === generation) markBusy(false);
     }
   };
 
   const undo = () => {
     if (busy || session.desynced || session.moves.length === 0 || !cubeRef.current) return;
-    setBusy(true);
-    setTimeout(() => {
+    markBusy(true);
+    undoTimer.current = setTimeout(() => {
       void (async () => {
         try {
+          // Таймер покрывает жест в полёте (анимация — 300 мс); свои четверти
+          // жесту не подчиняются, поэтому ждём ещё и опустошения очереди
+          // собственных ходов: R2 длится дольше паузы, и отменять надо ход,
+          // уже записанный в строку, а не вчерашний последний.
+          await ownTail.current;
           const last = movesRef.current[movesRef.current.length - 1];
           if (!last || generationRef.current !== generation || !cubeRef.current) return;
           dispatch({ type: "undo", generation });
-          await playSequence(ownRotate, [invertMove(last)]);
+          await playMove(ownRotate, invertMove(last));
         } finally {
-          setBusy(false);
+          // Как и в скрамбле: busy гасим, только если всё ещё наше поколение.
+          if (generationRef.current === generation) markBusy(false);
         }
       })();
     }, GESTURE_SETTLE_MS);
@@ -178,7 +250,15 @@ export default function TrainerBoard() {
     на кубе сейчас — неизвестно.
   */
   const reset = () => {
-    setBusy(false);
+    // Поколение поднимаем синхронно, не дожидаясь эффектов: снятые продолжения
+    // просыпаются микрозадачами сразу после клика и обязаны увидеть новый
+    // номер — тогда старый ход не крутит новый куб (см. ownRotate).
+    generationRef.current = generation + 1;
+    if (undoTimer.current !== null) {
+      clearTimeout(undoTimer.current);
+      undoTimer.current = null;
+    }
+    markBusy(false);
     setScramble(null);
     // Новый куб ещё не собран: кнопки снова ждут, пока сцена не оживёт.
     setCubeReady(false);
@@ -260,7 +340,7 @@ export default function TrainerBoard() {
             variant="secondary"
             aria-label={control.aria}
             className="min-w-[3.5rem] px-2"
-            disabled={!cubeReady}
+            disabled={busy || !cubeReady}
             onClick={() => turn(control.move)}
           >
             {control.label}
