@@ -20,7 +20,8 @@ import { initialTrainerSession, trainerSessionReducer } from "./trainerSession";
 /*
   Доска тренажёра. Кнопки поворотов пришли из #129: человек без мыши крутит
   грани с клавиатуры, каждая кнопка — четверть оборота той же дорогой, что и
-  жест (мост bridge.ts).
+  жест (мост bridge.ts). С #132 там же и горячие клавиши ходов: U/D/L/R/F/B,
+  Shift — против часовой.
 
   #132 добавляет то, чего от тренажёра ждут обычно: перемешивание, сброс,
   строку сделанных ходов, отмену последнего хода и признак «собрано». Всё это
@@ -92,6 +93,23 @@ function playMove(rotate: SliceRotator, move: Move, duration?: number): Promise<
     )
   );
 }
+
+/**
+ * Горячие клавиши ходов (#132): код физической клавиши, раскладка не важна.
+ * Пробела и клавиш прокрутки здесь намеренно нет — обработчик трогает ровно
+ * эти шесть кодов, остальное страница получает нетронутым.
+ */
+const HOTKEY_FACES: Readonly<Record<string, Face>> = Object.freeze({
+  KeyU: "U",
+  KeyD: "D",
+  KeyL: "L",
+  KeyR: "R",
+  KeyF: "F",
+  KeyB: "B",
+});
+
+/** Поля и области, где буква — символ текста, а не ход. */
+const TEXT_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT"]);
 
 export default function TrainerBoard() {
   const cubeRef = useRef<RubiksCubeRef | null>(null);
@@ -200,6 +218,33 @@ export default function TrainerBoard() {
     },
     [generation, ownRotate]
   );
+
+  /*
+    Горячие клавиши ходов (#132): U/D/L/R/F/B по часовой, Shift — против.
+    Модификаторы Ctrl/Meta/Alt, автоповтор, поля ввода и кнопки-ссылки в
+    фокусе — не ходы; пробел и прокрутка к обработчику не доходят по коду
+    клавиши. На busy ход не выполняется — очередь ждёт своя операция.
+  */
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
+      const face = HOTKEY_FACES[event.code];
+      if (!face) return;
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable ||
+          TEXT_TAGS.has(target.tagName) ||
+          target.closest("button, a") !== null)
+      ) {
+        return;
+      }
+      if (busyRef.current) return;
+      turn(event.shiftKey ? { face, turn: 3 } : { face, turn: 1 });
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [turn]);
 
   const runScramble = async () => {
     if (busyRef.current || !cubeRef.current) return;
@@ -347,6 +392,13 @@ export default function TrainerBoard() {
           </Button>
         ))}
       </div>
+
+      {/* Подсказка по горячим клавишам (#132). Двойные ходы с клавиатуры
+          намеренно не обещаны: их нет — только кнопками. */}
+      <p className="text-sm text-muted" data-testid="trainer-hotkeys">
+        Ходы с клавиатуры: U, D, L, R, F, B — по часовой стрелке, с Shift — против.
+        Пол-оборота — только кнопками.
+      </p>
     </div>
   );
 }
