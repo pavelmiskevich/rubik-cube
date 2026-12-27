@@ -42,21 +42,7 @@ export function rateLimit(
   key: string,
   { limit, windowMs }: { limit: number; windowMs: number }
 ): RateLimitResult {
-  const now = Date.now();
-  const bucket = buckets.get(key);
-
-  if (!bucket || bucket.expiresAt <= now) {
-    if (buckets.size >= MAX_BUCKETS) sweep(now);
-    buckets.set(key, { count: 1, expiresAt: now + windowMs });
-    return { allowed: true, retryAfterMs: 0 };
-  }
-
-  if (bucket.count >= limit) {
-    return { allowed: false, retryAfterMs: bucket.expiresAt - now };
-  }
-
-  bucket.count += 1;
-  return { allowed: true, retryAfterMs: 0 };
+  return rateLimitAll([{ key, limit, windowMs }]);
 }
 
 /** Одно окно в наборе для {@link rateLimitAll}. */
@@ -68,8 +54,8 @@ function liveBucket(key: string, now: number): Bucket | undefined {
 }
 
 function spendOne(key: string, windowMs: number, now: number): void {
-  const bucket = buckets.get(key);
-  if (!bucket || bucket.expiresAt <= now) {
+  const bucket = liveBucket(key, now);
+  if (!bucket) {
     if (buckets.size >= MAX_BUCKETS) sweep(now);
     buckets.set(key, { count: 1, expiresAt: now + windowMs });
     return;
@@ -115,8 +101,7 @@ export function checkLimit(
   { limit, reserved = 0 }: { limit: number; reserved?: number }
 ): RateLimitResult {
   const now = Date.now();
-  const bucket = buckets.get(key);
-  const live = bucket && bucket.expiresAt > now ? bucket : undefined;
+  const live = liveBucket(key, now);
   if ((live ? live.count : 0) + reserved < limit) {
     return { allowed: true, retryAfterMs: 0 };
   }
@@ -125,14 +110,7 @@ export function checkLimit(
 
 /** Count one failure against `key`; the window opens with the first one. */
 export function recordFailure(key: string, { windowMs }: { windowMs: number }): void {
-  const now = Date.now();
-  const bucket = buckets.get(key);
-  if (!bucket || bucket.expiresAt <= now) {
-    if (buckets.size >= MAX_BUCKETS) sweep(now);
-    buckets.set(key, { count: 1, expiresAt: now + windowMs });
-    return;
-  }
-  bucket.count += 1;
+  spendOne(key, windowMs, Date.now());
 }
 
 /** Forget `key`'s failures — after a success that proves the caller legitimate. */
