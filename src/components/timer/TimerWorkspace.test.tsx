@@ -93,12 +93,6 @@ describe("TimerWorkspace: скрамбл и урок на момент сохр�
     await user.click(screen.getByTestId("new-scramble"));
     expect(scramble()).toBe("скрамбл-2");
 
-    /*
-      Клик остаётся фокусом на кнопке, а пробел с #129 принадлежит кнопке.
-      Возвращаем фокус странице — так замер снова взводится клавишей.
-    */
-    act(() => (document.activeElement as HTMLElement | null)?.blur());
-
     await solve(user, 7_000);
 
     expect(saveSolveMock).toHaveBeenLastCalledWith(7000, "скрамбл-2", undefined);
@@ -112,6 +106,50 @@ describe("TimerWorkspace: скрамбл и урок на момент сохр�
 
     expect(generateScrambleMock).toHaveBeenCalledTimes(2);
     expect(saveSolveMock).not.toHaveBeenCalled();
+  });
+});
+
+/*
+  Мышь не должна оставлять фокус на «Новом скрамбле» (#129, пункт 2 комментария
+  владельца к #129): с фокусом на кнопке пробел принадлежит ей (forAnotherControl
+  в SmartTimer), и сценарий «клик по «Новый скрамбл» → старт пробелом» ломается —
+  клавиша не взводит замер, а генерирует следующий скрамбл. Тот же приём, что в
+  LastSolveActions: mousedown без фокуса. С клавиатуры (Tab) кнопка обязана
+  нажиматься пробелом как обычно.
+*/
+describe("TimerWorkspace: пробел после «Нового скрамбла» (#129)", () => {
+  it("клик мышью по «Новый скрамбл» → пробел взводит таймер, а не регенерирует", async () => {
+    const user = userEvent.setup();
+    render(<TimerWorkspace canSave />);
+
+    await user.click(screen.getByTestId("new-scramble"));
+    expect(scramble()).toBe("скрамбл-2");
+
+    await user.keyboard("[Space>]");
+
+    // Пробел достался странице: замер взведён, скрамбл не подменён.
+    expect(screen.getByTestId("timer").getAttribute("data-state")).toBe("READY");
+    expect(scramble()).toBe("скрамбл-2");
+
+    await user.keyboard("[/Space]");
+
+    // Отпускание — старт; «Новый скрамбл» в стороне.
+    expect(screen.getByTestId("timer").getAttribute("data-state")).toBe("RUNNING");
+    expect(scramble()).toBe("скрамбл-2");
+  });
+
+  it("Tab на «Новый скрамбл» → пробел меняет скрамбл, но не взводит таймер", async () => {
+    const user = userEvent.setup();
+    render(<TimerWorkspace canSave />);
+
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByTestId("new-scramble"));
+
+    await user.keyboard("[Space>][/Space]");
+
+    expect(scramble()).toBe("скрамбл-2");
+    expect(screen.getByTestId("timer").getAttribute("data-state")).toBe("IDLE");
+    expect(document.documentElement.dataset.focus).toBe("off");
   });
 });
 
@@ -279,5 +317,64 @@ describe("TimerWorkspace: правка последней сборки (#122)", 
     // А таймер не вмешивался: замер не взведён, экран не гас.
     expect(document.documentElement.dataset.focus).toBe("off");
     expect(screen.getByTestId("timer").getAttribute("data-state")).toBe("IDLE");
+  });
+});
+
+/*
+  #207: сценарий сохранения между попытками. Ответ первой задержан, вторая
+  уже закончилась — отказ или успех первой приходит при результате второй.
+  Экран обязан показать, какой именно сборке не повезло: сообщением с номером
+  замера и меткой в списке, где по времени видно потерянную строку.
+*/
+describe("TimerWorkspace: потерянная между замерами сборка (#207)", () => {
+  it("задержанный отказ первой остаётся на её строке, когда вторая записана", async () => {
+    let failFirst: (value: { success: false; error: string }) => void = () => {};
+    saveSolveMock
+      .mockImplementationOnce(() => new Promise((resolve) => (failFirst = resolve)))
+      .mockResolvedValueOnce({ success: true, id: "вторая" });
+    const user = userEvent.setup();
+    render(<TimerWorkspace canSave />);
+
+    await solve(user, 5_000); // A — ответ задержан
+    await solve(user, 6_000); // Б — записалась
+
+    await act(async () => failFirst({ success: false, error: "Сервер недоступен" }));
+
+    // Сообщение называет первый замер, а не висящий на экране второй.
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Не записана сборка №1: Сервер недоступен"
+    );
+    // В списке видно, какая запись потеряна: метка только на строке A.
+    const [newest, older] = Array.from(screen.getByTestId("solve-list").children);
+    expect(newest.textContent).toContain("6.00");
+    expect(newest.textContent).not.toContain("не записана");
+    expect(older.textContent).toContain("5.00");
+    expect(older.textContent).toContain("не записана");
+  });
+
+  it("задержанный успех первой не снимает метку со второй и не гасит её отказ", async () => {
+    let answerFirst: (value: { success: true; id: string }) => void = () => {};
+    saveSolveMock
+      .mockImplementationOnce(() => new Promise((resolve) => (answerFirst = resolve)))
+      .mockResolvedValueOnce({ success: false, error: "Сервер недоступен" });
+    const user = userEvent.setup();
+    render(<TimerWorkspace canSave />);
+
+    await solve(user, 5_000); // A — ответ задержан
+    await solve(user, 6_000); // Б — отказ
+    await act(async () => {});
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Не записана сборка №2: Сервер недоступен"
+    );
+
+    await act(async () => answerFirst({ success: true, id: "первая" }));
+
+    // Успех A касается только строки A: ошибка Б и её метка на месте.
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Не записана сборка №2: Сервер недоступен"
+    );
+    const [newest, older] = Array.from(screen.getByTestId("solve-list").children);
+    expect(newest.textContent).toContain("не записана");
+    expect(older.textContent).not.toContain("не записана");
   });
 });

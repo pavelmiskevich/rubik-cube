@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useSession, signOut } from "next-auth/react";
 import ThemeToggle from "./ThemeToggle";
-import Button from "./ui/Button";
+import { LinkButton } from "./ui/Button";
 
 /*
   Подписи повторяют заголовки самих разделов. Слово «Тренировка» из спеки в
@@ -70,15 +70,36 @@ export default function Navbar() {
     };
   }, [menuOpen]);
 
-  // Переход по ссылке из панели закрывает меню; переключение темы — нет,
-  // чтобы было видно, какая выбрана.
+  /*
+    Раскрытая панель не пережила ни «Назад»/«Вперёд», ни переход из контента:
+    она оставалась висеть поверх новой страницы (#221). Смена маршрута закрывает
+    меню; сверка идёт во время рендера (паттерн React «adjust state during
+    render»), а не в эффекте, — без каскадного рендера. На монтаже маршрут
+    совпадает, лишней перерисовки нет.
+  */
+  const [menuPathname, setMenuPathname] = useState(pathname);
+  if (pathname !== menuPathname) {
+    setMenuPathname(pathname);
+    setMenuOpen(false);
+  }
+
+  /*
+    Переход по любой ссылке шапки — логотип, раздел, ссылка панели — закрывает
+    меню; переключение темы не ссылка, поэтому остаётся раскрытым, чтобы было
+    видно, какая тема выбрана.
+  */
   const closeOnLink = (event: React.MouseEvent) => {
     if ((event.target as Element).closest("a")) setMenuOpen(false);
   };
 
   return (
     /* data-chrome — по нему задача 3 гасит обвязку во время замера. */
-    <nav ref={navRef} data-chrome className="sticky top-0 z-10 border-b bg-bg">
+    <nav
+      ref={navRef}
+      data-chrome
+      onClick={closeOnLink}
+      className="sticky top-0 z-10 border-b bg-bg"
+    >
       <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-x-6 gap-y-3 px-4 py-4">
         <div className="flex w-full flex-wrap items-center gap-x-6 gap-y-2 sm:w-auto">
           <div className="flex w-full items-center justify-between sm:w-auto">
@@ -151,9 +172,7 @@ export default function Navbar() {
               <Link href="/login" className="text-muted hover:text-text">
                 Войти
               </Link>
-              <Link href="/register">
-                <Button>Регистрация</Button>
-              </Link>
+              <LinkButton href="/register">Регистрация</LinkButton>
             </>
           )}
           <ThemeToggle />

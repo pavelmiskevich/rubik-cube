@@ -165,7 +165,10 @@ const EDGE_BY_COLOURS: ReadonlyMap<string, number> = new Map(
 const CORNER_BY_COLOURS = CORNER_INDEX as Readonly<Record<string, number | undefined>>;
 
 const isSticker = (value: unknown): value is Sticker =>
-  typeof value === "string" && value in FACE_GEOMETRY;
+  // Object.hasOwn, а не `in`: оператор `in` пропускает и унаследованные поля —
+  // «toString» или «constructor» проходили за наклейку и роняли проверку ниже
+  // на поиске геометрии (или давали сообщение с undefined).
+  typeof value === "string" && Object.hasOwn(FACE_GEOMETRY, value);
 
 /** The colouring a state shows: what a person would see holding that cube. */
 export function stateToFacelets(state: CubeState): Facelets {

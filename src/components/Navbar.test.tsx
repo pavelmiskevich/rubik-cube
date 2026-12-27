@@ -185,6 +185,20 @@ describe("Navbar: вход", () => {
     expect(screen.queryByRole("button", { name: "Выйти" })).toBeNull();
   });
 
+  /*
+    «Регистрация» в шапке (#129): кнопочный стиль носит сама ссылка —
+    `<Button>` внутри `<Link>` давал двойной таб-стоп и двойную роль.
+  */
+  it("«Регистрация» — стилизованная ссылка без вложенной кнопки", () => {
+    const { container } = render(<Navbar />);
+
+    const register = screen.getByRole("link", { name: "Регистрация" });
+    expect(register.getAttribute("href")).toBe("/register");
+    expect(register.className).toContain("rounded-control");
+    expect(register.querySelector("button")).toBeNull();
+    expect(container.querySelector("a button")).toBeNull();
+  });
+
   it("вошедшему — профиль и выход", async () => {
     signedIn();
     const user = userEvent.setup();
@@ -196,5 +210,66 @@ describe("Navbar: вход", () => {
     await user.click(menuButton());
     await user.click(screen.getByRole("button", { name: "Выйти" }));
     expect(signOutMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+/*
+  Мобильное меню и переходы (#221): closeOnLink висел только на панели,
+  поэтому нажатия на логотип и разделы — они вне панели, но внутри шапки —
+  меню не закрывали, а переходы кнопками «Назад»/«Вперёд» вообще миновали
+  любой обработчик.
+*/
+
+describe("Navbar: переход закрывает мобильное меню (#221)", () => {
+  // Сам переход jsdom не умеет: гасим его, меню проверяем по клику/маршруту.
+  const stayOnPage = (event: Event) => event.preventDefault();
+
+  beforeEach(() => document.addEventListener("click", stayOnPage, true));
+  afterEach(() => document.removeEventListener("click", stayOnPage, true));
+
+  it("нажатие на логотип закрывает раскрытое меню", async () => {
+    const user = userEvent.setup();
+    render(<Navbar />);
+
+    await user.click(menuButton());
+    expect(isOpen()).toBe(true);
+
+    await user.click(screen.getByRole("link", { name: "RubikPlatform" }));
+    expect(isOpen()).toBe(false);
+  });
+
+  it.each(["Учиться", "Таймер", "Тренажёр", "Статистика"])(
+    "нажатие на раздел «%s» закрывает меню",
+    async (label) => {
+      const user = userEvent.setup();
+      render(<Navbar />);
+
+      await user.click(menuButton());
+      await user.click(screen.getByRole("link", { name: label }));
+      expect(isOpen()).toBe(false);
+    }
+  );
+
+  it("смена маршрута кнопками истории закрывает меню", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<Navbar />);
+
+    await user.click(menuButton());
+    expect(isOpen()).toBe(true);
+
+    // Так выглядит «Назад»: компонент перерисовывается с новым путём,
+    // кликов по шапке человек не делал.
+    usePathnameMock.mockReturnValue("/timer");
+    rerender(<Navbar />);
+    expect(isOpen()).toBe(false);
+  });
+
+  it("переключение темы в панели по-прежнему меню не закрывает", async () => {
+    const user = userEvent.setup();
+    render(<Navbar />);
+
+    await user.click(menuButton());
+    await user.click(await screen.findByRole("button", { name: "Тёмная" }));
+    expect(isOpen()).toBe(true);
   });
 });
