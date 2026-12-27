@@ -158,10 +158,13 @@ export default function TrainerBoard() {
     setBusy(value);
   };
 
-  // Промис последнего запущенного собственного хода: отмена ждёт его, а не
-  // наугад выбранную паузу. Очередь куба FIFO, поэтому более ранние ходы
-  // завершаются раньше последнего — ждать хвост значит ждать всю очередь.
-  const ownTail = useRef<Promise<unknown>>(Promise.resolve());
+  // Цепочка последнего запущенного собственного хода: отмена ждёт её, а не
+  // наугад выбранную паузу, и берёт из неё сам ход — цепочка разрешается им в
+  // той же микрозадачной цепи, что и запись хода, куда коммит React с
+  // пассивным эффектом (movesRef) обязать успеть нельзя. Очередь куба FIFO,
+  // поэтому более ранние ходы завершаются раньше последнего — ждать хвост
+  // значит ждать всю очередь.
+  const ownTail = useRef<Promise<Move | undefined>>(Promise.resolve(undefined));
   // Таймер отмены — через ref, чтобы сброс и размонтирование его гасили.
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
@@ -183,7 +186,12 @@ export default function TrainerBoard() {
         // Ход по этому повороту придёт микрозадачей; таймер — заведомо после неё.
         setTimeout(() => dispatch({ type: "check", generation }), 0);
       },
-      onMove: (move: Move) => dispatch({ type: "move", generation, move }),
+      onMove: (move: Move) => {
+        // Ход жеста — последний, а цепочка отмены о нём не знает: гасим её,
+        // чтобы отмена взяла настоящий конец строки из свежего movesRef.
+        ownTail.current = Promise.resolve(undefined);
+        dispatch({ type: "move", generation, move });
+      },
     }),
     [generation]
   );
@@ -211,10 +219,13 @@ export default function TrainerBoard() {
       // Куб грузится чанком: до готовности кнопки нет (см. cubeReady), но и здесь
       // проверка на месте — без куба нечего и начинать.
       if (!cubeRef.current) return;
-      // Хвост для отмены: обе четверти хода и запись хода в строку.
-      ownTail.current = playMove(ownRotate, move).then(() =>
-        dispatch({ type: "own-move", generation, move })
-      );
+      // Хвост для отмены: обе четверти хода и запись хода в строку. Сам ход
+      // уходит значением цепочки — отмена прочтёт его в той же микрозадаче,
+      // где он записан, не завися от того, успел ли React коммитнуть movesRef.
+      ownTail.current = playMove(ownRotate, move).then(() => {
+        dispatch({ type: "own-move", generation, move });
+        return move;
+      });
     },
     [generation, ownRotate]
   );
@@ -258,6 +269,9 @@ export default function TrainerBoard() {
         if (generationRef.current !== generation || !cubeRef.current) return;
         await playMove(ownRotate, move, SCRAMBLE_DURATION);
         dispatch({ type: "own-move", generation, move });
+        // Последний ход скрамбла — тоже хвост для отмены: иначе после
+        // скрамбла цепочка помнила бы ход до него и сняла не тот.
+        ownTail.current = Promise.resolve(move);
       }
     } finally {
       // Сброс уже опустил busy у нового куба — старый скрамбл его не трогает,
@@ -275,11 +289,19 @@ export default function TrainerBoard() {
           // Таймер покрывает жест в полёте (анимация — 300 мс); свои четверти
           // жесту не подчиняются, поэтому ждём ещё и опустошения очереди
           // собственных ходов: R2 длится дольше паузы, и отменять надо ход,
-          // уже записанный в строку, а не вчерашний последний.
-          await ownTail.current;
-          const last = movesRef.current[movesRef.current.length - 1];
+          // уже записанный в строку, а не вчерашний последний. Сам ход берём
+          // значением цепочки: когда таймер будится посреди хода, это
+          // продолжение просыпается в той же микрозадачной цепи, что и запись
+          // хода, — коммита React с пассивным эффектом (movesRef) в неё не
+          // поместить. Цепочка молчит после жеста, скрамбла без своих ходов и
+          // снятой отмены — тогда берём конец свежего movesRef: в этих случаях
+          // незаписанного хода нет.
+          const last = (await ownTail.current) ?? movesRef.current[movesRef.current.length - 1];
           if (!last || generationRef.current !== generation || !cubeRef.current) return;
           dispatch({ type: "undo", generation });
+          // Ход снят со строки — цепочка его отдала и больше про него молчит,
+          // иначе следующая отмена сняла бы его второй раз.
+          ownTail.current = Promise.resolve(undefined);
           await playMove(ownRotate, invertMove(last));
         } finally {
           // Как и в скрамбле: busy гасим, только если всё ещё наше поколение.
