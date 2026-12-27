@@ -349,3 +349,65 @@ describe("вошедший: повтор и запись завершения п
     expect(mockSave).toHaveBeenLastCalledWith(NOTATION.slug, 1, true);
   });
 });
+
+/*
+  Замечание владельца к `bc0d858` (#181): возврат на подтверждённый шаг во
+  время полёта записи. Эффект сравнивает состояние с подтверждённым шагом и
+  молчит, а прежний запрос остаётся актуальным для `seqRef`: его отказ оставляет
+  повтором ушедший шаг («Сохранить ещё раз» шлёт [2, 2] при открытом шаге 1),
+  а успех оставляет в аккаунте ушедший шаг, хотя открыт прежний.
+*/
+describe("вошедший: возврат на сохранённый шаг до ответа сервера (#181)", () => {
+  /** Аккаунт с шагом 1: человек открыл шаг 2 и вернулся на шаг 1 до ответа. */
+  async function leaveStepTwoPending(user: UserEvent, server: ReturnType<typeof deferredServer>) {
+    mockSave.mockImplementation(server.impl);
+    render(<LessonPlayer lesson={NOTATION} signedIn initialProgress={{ stepIndex: 1, completed: false }} />);
+    await settle();
+    expect(currentStep()).toMatch(/^2\./);
+
+    await user.click(screen.getByRole("button", { name: /^3\. / })); // stepIndex 2
+    expect(mockSave).toHaveBeenCalledTimes(1);
+    expect(mockSave).toHaveBeenLastCalledWith(NOTATION.slug, 2, false);
+
+    await user.click(screen.getByRole("button", { name: /^2\. / })); // возврат на stepIndex 1
+    await settle();
+    // Возврат к подтверждённому шагу сам по себе ничего не шлёт.
+    expect(mockSave).toHaveBeenCalledTimes(1);
+  }
+
+  it("отказ ушедшей записи: повтор сохраняет открытый шаг 1, а не ушедший 2", async () => {
+    const server = deferredServer();
+    const user = userEvent.setup();
+    await leaveStepTwoPending(user, server);
+
+    await server.respond(0, { success: false, error: "Не удалось сохранить прогресс" });
+    expect(saveFailedNote()).toBeTruthy();
+
+    await user.click(retryButton());
+    expect(mockSave).toHaveBeenCalledTimes(2);
+    expect(mockSave).toHaveBeenLastCalledWith(NOTATION.slug, 1, false);
+  });
+
+  it("успех ушедшей записи: текущий шаг уходит следом, повтор отвечает шагу 1", async () => {
+    const server = deferredServer();
+    const user = userEvent.setup();
+    await leaveStepTwoPending(user, server);
+
+    await server.respond(0, { success: true });
+    // Сервер сдвинулся на шаг 2, а открыт шаг 1 — запись текущего шага идёт
+    // следом, иначе в аккаунте останется шаг, с которого человек ушёл.
+    expect(mockSave).toHaveBeenCalledTimes(2);
+    expect(mockSave).toHaveBeenLastCalledWith(NOTATION.slug, 1, false);
+    expect(saveFailedNote()).toBeNull();
+
+    // И повтор после отказа следом отвечает открытому шагу 1.
+    await server.respond(1, { success: false, error: "Не удалось сохранить прогресс" });
+    expect(saveFailedNote()).toBeTruthy();
+    await user.click(retryButton());
+    expect(mockSave).toHaveBeenCalledTimes(3);
+    expect(mockSave).toHaveBeenLastCalledWith(NOTATION.slug, 1, false);
+
+    await server.respond(2, { success: true });
+    expect(saveFailedNote()).toBeNull();
+  });
+});

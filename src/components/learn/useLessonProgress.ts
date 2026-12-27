@@ -112,6 +112,15 @@ export function useLessonProgress({
   const [saving, setSaving] = useState(false);
   const onResumeRef = useRef(onResume);
   /**
+   * Открытый сейчас шаг в том виде, каким эффект его записал бы. Запоздалый
+   * ответ сверяется с ним, а не с улетевшей записью: человек мог вернуться
+   * на подтверждённый шаг, пока запрос был в полёте (#181).
+   */
+  const selectionRef = useRef<ProgressEntry | null>(null);
+  /** Тот же `send`, доступный из собственных ответов: ответившая запись могла
+   * устареть, и следом уходит запись текущего шага (#181). */
+  const sendRef = useRef<(entry: ProgressEntry) => void>(() => {});
+  /**
    * Номер отправки: запоздалый ответ вытесненной не должен ничего менять —
    * сообщение говорит только о последнем событии.
    */
@@ -167,9 +176,19 @@ export function useLessonProgress({
             if (entry.completed) setEverCompleted(true);
             failedEntryRef.current = null;
             setSaveFailed(false);
+            // Ответ мог дойти уже после возврата на подтверждённый шаг: сервер
+            // сдвинулся на ушедший шаг, а открыт — прежний. Сохраняем текущий
+            // выбор следом, иначе в аккаунте останется шаг, с которого ушли (#181).
+            const sel = selectionRef.current;
+            if (sel) {
+              const follow = nextProgress(entry, sel.stepIndex, sel.completed);
+              if (follow) sendRef.current(follow);
+            }
           } else {
             console.warn("saveLessonProgress:", result.error);
-            failedEntryRef.current = entry;
+            // Повтор отвечает открытому сейчас шагу: запись шага, с которого
+            // человек ушёл, повтором ушла бы в аккаунт вместо текущего (#181).
+            failedEntryRef.current = selectionRef.current ?? entry;
             setSaveFailed(true);
           }
         })
@@ -177,12 +196,18 @@ export function useLessonProgress({
           if (seq !== seqRef.current) return;
           setSaving(false);
           console.warn("saveLessonProgress failed", error);
-          failedEntryRef.current = entry;
+          failedEntryRef.current = selectionRef.current ?? entry;
           setSaveFailed(true);
         });
     },
     [slug]
   );
+
+  // Тот же `send` в ref: ответ ушедшей записи зовёт его следом, когда
+  // сервер сдвинулся, а открыт другой шаг (#181).
+  useEffect(() => {
+    sendRef.current = send;
+  }, [send]);
 
   const retrySave = useCallback(() => {
     // Первая же попытка снимает запись с ref, так что серия кликов во время
@@ -196,12 +221,23 @@ export function useLessonProgress({
     // Достигнутое завершение подмешивается к каждому новому состоянию: даже
     // когда запись о нём не дошла, переход на другой шаг не сотрёт флаг.
     if (completed) achievedCompletedRef.current = true;
-    const next = nextProgress(
-      lastRef.current ?? undefined,
+    const sel: ProgressEntry = {
       stepIndex,
-      achievedCompletedRef.current || completed
-    );
-    if (!next) return;
+      completed: achievedCompletedRef.current || completed,
+    };
+    selectionRef.current = sel;
+    const next = nextProgress(lastRef.current ?? undefined, sel.stepIndex, sel.completed);
+    if (!next) {
+      // Возврат к подтверждённому шагу: повтор, оставленный с ушедшего шага,
+      // не переживёт возврат — он откатил бы шаг в аккаунте назад, а шлёт
+      // его эффект новой отправки, до которых здесь дело не доходит (#181).
+      const failed = failedEntryRef.current;
+      if (failed && (failed.stepIndex !== sel.stepIndex || failed.completed !== sel.completed)) {
+        failedEntryRef.current = null;
+        setSaveFailed(false);
+      }
+      return;
+    }
 
     if (!signedIn) {
       // Гостю запись лежит под рукой — она дошла сразу, как записалась.
