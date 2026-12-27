@@ -1,4 +1,4 @@
-import { NO_INDEX_PATHS, SITE_URL } from "@/lib/site";
+import { NO_INDEX_PATHS } from "@/lib/site";
 import robots from "./robots";
 
 /*
@@ -23,7 +23,10 @@ describe("robots (прода-robots.txt)", () => {
   });
 
   it("ссылается на карту сайта боевого адреса", () => {
+    // Адрес зашит литералом: ссылка на домен-заполнитель в прода-robots.txt
+    // — ровно тот дефект (#128), который проверяется; сверка с SITE_URL
+    // была бы тавтолией.
     const route = robots();
-    expect(route.sitemap).toBe(`${SITE_URL}/sitemap.xml`);
+    expect(route.sitemap).toBe("https://rubik-cube.miskevich.ru/sitemap.xml");
   });
 });

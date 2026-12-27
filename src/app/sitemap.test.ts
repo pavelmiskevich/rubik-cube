@@ -1,6 +1,13 @@
 import { LESSONS } from "@/content/lessons";
-import { NO_INDEX_PATHS, SITE_URL } from "@/lib/site";
+import { NO_INDEX_PATHS } from "@/lib/site";
 import sitemap from "./sitemap";
+
+/*
+  Боевой адрес зашит литералом, а не берётся из SITE_URL: домен-заполнитель
+  в прода-sitemap.xml — ровно тот дефект (#128), который проверяется, а
+  сравнение с SITE_URL было бы тавтолией.
+*/
+const PROD_URL = "https://rubik-cube.miskevich.ru";
 
 /*
   Issue #128: в карте — публичные страницы (главная, курс, каждый урок,
@@ -13,12 +20,12 @@ describe("sitemap (прода-sitemap.xml)", () => {
 
   it("перечисляет ровно публичные страницы", () => {
     const expected = new Set([
-      SITE_URL,
-      `${SITE_URL}/learn`,
-      ...LESSONS.map((lesson) => `${SITE_URL}/learn/${lesson.slug}`),
-      `${SITE_URL}/solve`,
-      `${SITE_URL}/timer`,
-      `${SITE_URL}/trainer`,
+      PROD_URL,
+      `${PROD_URL}/learn`,
+      ...LESSONS.map((lesson) => `${PROD_URL}/learn/${lesson.slug}`),
+      `${PROD_URL}/solve`,
+      `${PROD_URL}/timer`,
+      `${PROD_URL}/trainer`,
     ]);
     expect(new Set(urls())).toEqual(expected);
   });
@@ -31,7 +38,7 @@ describe("sitemap (прода-sitemap.xml)", () => {
 
   it("каждый адрес — абсолютный, на боевом домене", () => {
     for (const url of urls()) {
-      expect(url.startsWith(`${SITE_URL}/`) || url === SITE_URL).toBe(true);
+      expect(url.startsWith(`${PROD_URL}/`) || url === PROD_URL).toBe(true);
     }
   });
 });
