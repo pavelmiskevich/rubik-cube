@@ -14,8 +14,9 @@ type Bucket = { count: number; expiresAt: number };
   One map per process, not per module instance. Next bundles route handlers
   and page server actions into separate layers, each with its own copy of this
   module: a map in module scope gave the login endpoint and the login form two
-  independent counters, doubling an attacker's budget (#101). Unlike the Prisma
-  client, this is kept on globalThis in production too — that is the point.
+  independent counters, doubling an attacker's budget (#101). Kept on
+  globalThis in production too — that is the point; the Prisma client is
+  cached the same way since #215.
 */
 const globalForRateLimit = globalThis as unknown as {
   rateLimitBuckets?: Map<string, Bucket>;
@@ -64,14 +65,23 @@ export function rateLimit(
   after. A success then costs nothing, and can clear its own counter.
 */
 
-/** Whether `key` has used up `limit` failures in its current window. Spends nothing. */
-export function checkLimit(key: string, { limit }: { limit: number }): RateLimitResult {
+/**
+ * Whether `key` has used up `limit` failures in its current window. Spends
+ * nothing. `reserved` adds attempts already in flight — not failures yet, but
+ * they hold the same budget (#214: a concurrent wave used the limit before the
+ * first failure was known).
+ */
+export function checkLimit(
+  key: string,
+  { limit, reserved = 0 }: { limit: number; reserved?: number }
+): RateLimitResult {
   const now = Date.now();
   const bucket = buckets.get(key);
-  if (!bucket || bucket.expiresAt <= now || bucket.count < limit) {
+  const live = bucket && bucket.expiresAt > now ? bucket : undefined;
+  if ((live ? live.count : 0) + reserved < limit) {
     return { allowed: true, retryAfterMs: 0 };
   }
-  return { allowed: false, retryAfterMs: bucket.expiresAt - now };
+  return { allowed: false, retryAfterMs: live ? live.expiresAt - now : 0 };
 }
 
 /** Count one failure against `key`; the window opens with the first one. */

@@ -92,13 +92,17 @@ export function moveForSliceTurn(turn: SliceTurn): Move | null {
   return { face, turn: (turn.direction === clockwiseDirection(face) ? 1 : 3) as Turn };
 }
 
-/** Whatever plays one slice turn and resolves when it has finished — `rotateSlice`, in practice. */
+/**
+ * Whatever plays one slice turn and resolves when it has finished — `rotateSlice`,
+ * in practice. The resolved value tells whether the turn actually played out or
+ * was dropped (#226); a sequence player only needs the pacing, so `unknown`.
+ */
 export type SliceRotator = (
   axis: Axis,
   index: number,
   direction: number,
   duration?: number
-) => Promise<void>;
+) => Promise<unknown>;
 
 /**
  * Plays a sequence, one turn at a time.

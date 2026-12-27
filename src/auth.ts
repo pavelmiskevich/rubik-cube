@@ -9,9 +9,9 @@ import { EMAIL_MAX_LENGTH, passwordFits } from "./lib/credentialLimits";
 import { googleConfigured } from "./lib/googleAuth";
 import {
   LOGIN_RATE_LIMITED,
-  loginBlocked,
   loginFailed,
   loginSucceeded,
+  loginTryReserve,
 } from "./lib/loginThrottle";
 
 // Dummy hash for constant-time comparison when user is not found (cost=12)
@@ -53,42 +53,50 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
 
         // Лимит — здесь, а не в форме: адрес входа библиотеки принимает
         // запросы и напрямую. Заблокированная попытка до базы и bcrypt не идёт.
+        // Резерв — сразу после адреса, без await между проверкой и резервом:
+        // иначе волна параллельных запросов проходит лимит, пока первый ещё
+        // проверяет пароль, и bcrypt грузит единственный поток событий (#214).
         const ip = await getClientIp();
-        if (loginBlocked(ip, email)) throw new TooManyAttempts();
+        const releaseAttempt = loginTryReserve(ip, email);
+        if (!releaseAttempt) throw new TooManyAttempts();
 
-        // Explicitly request password to avoid Prisma extension omission if configured
-        const user = await prisma.user.findUnique({
-          where: { email },
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            password: true,
-            image: true,
+        try {
+          // Explicitly request password to avoid Prisma extension omission if configured
+          const user = await prisma.user.findUnique({
+            where: { email },
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              password: true,
+              image: true,
+            }
+          });
+
+          // Constant time response
+          if (!user || !user.password) {
+            await bcrypt.compare(password, DUMMY_HASH);
+            loginFailed(ip, email);
+            return null;
           }
-        });
 
-        // Constant time response
-        if (!user || !user.password) {
-          await bcrypt.compare(password, DUMMY_HASH);
-          loginFailed(ip, email);
-          return null;
+          const isValid = await bcrypt.compare(password, user.password);
+          if (!isValid) {
+            loginFailed(ip, email);
+            return null;
+          }
+          loginSucceeded(ip, email);
+
+          // Do not return password to JWT
+          return {
+            id: user.id,
+            name: user.name,
+            email: user.email,
+            image: user.image,
+          };
+        } finally {
+          releaseAttempt();
         }
-
-        const isValid = await bcrypt.compare(password, user.password);
-        if (!isValid) {
-          loginFailed(ip, email);
-          return null;
-        }
-        loginSucceeded(ip, email);
-
-        // Do not return password to JWT
-        return {
-          id: user.id,
-          name: user.name,
-          email: user.email,
-          image: user.image,
-        };
       },
     }),
   ],

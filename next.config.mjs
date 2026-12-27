@@ -2,10 +2,18 @@
 const nextConfig = {
   images: {
     remotePatterns: [
+      /*
+        Аватары Google (issue #220). Прежний шаблон lh3 + "/a/**" не пропускал
+        распространённые ссылки вида /a-/... и поддомены lh4–lh6, а также
+        региональные lh7(-us/-eu/-asia): профиль падал с «Invalid src prop».
+        googleusercontent.com — принадлежит Google, поэтому один шаблон на
+        поддомены и любые пути безопасен; чужие домены и http матчер по-прежнему
+        отклоняет (проверено тестом src/lib/googleAvatarImages.test.ts).
+      */
       {
         protocol: "https",
-        hostname: "lh3.googleusercontent.com",
-        pathname: "/a/**",
+        hostname: "*.googleusercontent.com",
+        pathname: "/**",
       }
     ]
   },

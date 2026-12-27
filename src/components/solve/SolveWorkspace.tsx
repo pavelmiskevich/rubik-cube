@@ -100,7 +100,8 @@ function StickerButton({
 export default function SolveWorkspace() {
   const [painting, setPainting] = useState<Painting>(emptyPainting);
   const [brush, setBrush] = useState<Brush>("U");
-  /* Пунктир держится, пока наклейка того цвета, что дала камера. */
+  /* Пунктир держится, пока наклейка того цвета, что дала камера, — и пока её
+     не тронули руками и не сбросили развёртку (#225). */
   const [recognised, setRecognised] = useState<Recognition | null>(null);
 
   const facelets = finishedPainting(painting);
@@ -134,10 +135,18 @@ export default function SolveWorkspace() {
     );
   }, [check]);
 
-  /* Клик ставит выбранный цвет; цифра на клавиатуре — свой, минуя палитру. */
+  /* Клик ставит выбранный цвет; цифра на клавиатуре — свой и забирает палитру.
+   * Backspace/Delete стирают саму наклейку, палитру не трогают (#225): стирание —
+   * разовое действие, а не выбор ластика, следующий клик должен красить. */
   const handlePaint = (index: number, chosen?: Brush) => {
-    if (chosen !== undefined) setBrush(chosen);
+    if (chosen !== undefined && chosen !== null) setBrush(chosen);
     setPainting((current) => paintSticker(current, index, chosen === undefined ? brush : chosen));
+    /* Ручной мазок сильнее подозрения камеры: эту наклейку человек видел сам (#225). */
+    setRecognised((current) =>
+      current === null || !current.doubtful.includes(index)
+        ? current
+        : { ...current, doubtful: current.doubtful.filter((i) => i !== index) }
+    );
   };
 
   const left = remaining(painting);
@@ -237,10 +246,24 @@ export default function SolveWorkspace() {
       </div>
 
       <div className="flex flex-wrap gap-2">
-        <Button variant="secondary" onClick={() => setPainting(solvedPainting())}>
+        {/* Сброс развёртки снимает и пометки камеры (#225): они про то
+            распознавание, которого на экране уже нет. */}
+        <Button
+          variant="secondary"
+          onClick={() => {
+            setPainting(solvedPainting());
+            setRecognised(null);
+          }}
+        >
           Заполнить как собранный
         </Button>
-        <Button variant="ghost" onClick={() => setPainting(emptyPainting())}>
+        <Button
+          variant="ghost"
+          onClick={() => {
+            setPainting(emptyPainting());
+            setRecognised(null);
+          }}
+        >
           Очистить
         </Button>
       </div>
