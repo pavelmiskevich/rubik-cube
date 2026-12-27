@@ -353,11 +353,74 @@ describe("TimerWorkspace: тап-остановка не рождает клик
     expect(scramble()).toBe("скрамбл-2");
     const issued = generateScrambleMock.mock.calls.length;
 
-    // Синтезированный клик от того же тапа не должен дойти до кнопки.
-    fireEvent.click(newScramble);
+    // Синтезированный клик от того же тапа не должен дойти до кнопки;
+    // браузер синтезирует клик тапа с detail > 0.
+    fireEvent.click(newScramble, { detail: 1 });
 
     expect(timer.getAttribute("data-state")).toBe("STOPPED");
     expect(generateScrambleMock).toHaveBeenCalledTimes(issued);
     expect(scramble()).toBe("скрамбл-2");
+  });
+
+  it("после pointercancel независимый click() кнопки срабатывает (#222)", async () => {
+    // Воспроизведение владельца: тап отменён — синтезированного клика не
+    // будет, перехватчик обязан сняться, а не глушить чужие кнопки до таймаута.
+    render(<TimerWorkspace canSave />);
+    const timer = screen.getByTestId("timer");
+
+    fireEvent.keyDown(window, { code: "Space", key: " " });
+    fireEvent.keyUp(window, { code: "Space", key: " " });
+    expect(timer.getAttribute("data-state")).toBe("RUNNING");
+
+    now += 5_000;
+    fireEvent.pointerDown(document.body);
+    expect(timer.getAttribute("data-state")).toBe("STOPPED");
+    await act(async () => {});
+
+    fireEvent.pointerCancel(document.body);
+    act(() => screen.getByTestId("new-scramble").click());
+
+    expect(scramble()).toBe("скрамбл-3");
+  });
+
+  it("клик с detail === 0 проходит сквозь живой перехватчик (#222)", async () => {
+    // Клавиатурная активация даёт click с detail === 0: это не синтезированный
+    // клик тапа, перехватчик не имеет права её глушить.
+    render(<TimerWorkspace canSave />);
+    const timer = screen.getByTestId("timer");
+
+    fireEvent.pointerDown(timer);
+    fireEvent.pointerUp(timer);
+    expect(timer.getAttribute("data-state")).toBe("RUNNING");
+
+    now += 5_000;
+    fireEvent.pointerDown(document.body);
+    expect(timer.getAttribute("data-state")).toBe("STOPPED");
+    await act(async () => {});
+
+    act(() => screen.getByTestId("new-scramble").click());
+
+    expect(scramble()).toBe("скрамбл-3");
+  });
+
+  it("отмена своего указателя снимает перехватчик, и обычный клик проходит (#222)", async () => {
+    // Отменённый указатель не родит клик вообще — значит, и последующий
+    // клик с detail > 0 после отмены принадлежит чужому действию.
+    render(<TimerWorkspace canSave />);
+    const timer = screen.getByTestId("timer");
+
+    fireEvent.pointerDown(timer);
+    fireEvent.pointerUp(timer);
+    expect(timer.getAttribute("data-state")).toBe("RUNNING");
+
+    now += 5_000;
+    fireEvent.pointerDown(document.body);
+    expect(timer.getAttribute("data-state")).toBe("STOPPED");
+    await act(async () => {});
+
+    fireEvent.pointerCancel(document.body);
+    fireEvent.click(screen.getByTestId("new-scramble"), { detail: 1 });
+
+    expect(scramble()).toBe("скрамбл-3");
   });
 });

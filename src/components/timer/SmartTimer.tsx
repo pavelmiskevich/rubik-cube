@@ -205,16 +205,21 @@ export default function SmartTimer({
       раскрывает [data-chrome], и браузер на отпускании синтезирует click
       в точку тапа — именно по оказавшейся под пальцем кнопке. Перехватчик
       одноразовый и снимается сам: по срабатыванию, при следующем
-      pointerdown и по таймауту (если click так и не синтезировался), а
-      также при размонтировании — иначе поглощён был бы чужой поздний клик.
+      pointerdown, при отмене того же указателя (pointercancel) и по
+      таймауту (если click так и не синтезировался), а также при
+      размонтировании — иначе поглощён был бы чужой поздний клик.
     */
     let swallowClick: ((event: MouseEvent) => void) | null = null;
     let swallowTimer: ReturnType<typeof setTimeout> | null = null;
+    // Указатель остановочного тапа: его pointercancel значит, что
+    // синтезированного клика уже не будет.
+    let swallowPointerId: number | null = null;
     const clearSwallowClick = () => {
       if (swallowClick) window.removeEventListener("click", swallowClick, true);
       if (swallowTimer !== null) clearTimeout(swallowTimer);
       swallowClick = null;
       swallowTimer = null;
+      swallowPointerId = null;
     };
 
     // Тап где угодно в окне останавливает бег: на телефоне контейнер —
@@ -229,14 +234,24 @@ export default function SmartTimer({
       event.preventDefault();
       clearSwallowClick();
       const swallow = (click: MouseEvent) => {
+        // detail === 0 — активация с клавиатуры, не синтезированный клик
+        // тапа: её перехватчик глушить не должен (#222).
+        if (click.detail === 0) return;
         click.preventDefault();
         click.stopPropagation();
         clearSwallowClick();
       };
       swallowClick = swallow;
+      swallowPointerId = event.pointerId;
       window.addEventListener("click", swallow, true);
       swallowTimer = setTimeout(clearSwallowClick, 1_000);
       stopTimer();
+    };
+
+    // Отменённый указатель не доживает до клика — снимаем перехватчик
+    // сразу, иначе он оглушит чужую кнопку на всю секунду (#222).
+    const handleWindowPointerCancel = (event: PointerEvent) => {
+      if (swallowPointerId !== null && event.pointerId === swallowPointerId) clearSwallowClick();
     };
 
     // Переключение окна при удержании пробела: отпускание до страницы не
@@ -248,12 +263,14 @@ export default function SmartTimer({
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("keyup", handleKeyUp);
     window.addEventListener("pointerdown", handleWindowPointerDown);
+    window.addEventListener("pointercancel", handleWindowPointerCancel);
     window.addEventListener("blur", handleWindowBlur);
 
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("keyup", handleKeyUp);
       window.removeEventListener("pointerdown", handleWindowPointerDown);
+      window.removeEventListener("pointercancel", handleWindowPointerCancel);
       window.removeEventListener("blur", handleWindowBlur);
       clearSwallowClick();
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
