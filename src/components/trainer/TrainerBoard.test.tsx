@@ -42,7 +42,17 @@ const journal: {
   attach: boolean;
   /** true — rotateSlice идёт duration таймером: ход занимает время, как в кубе. */
   slow: boolean;
-} = { turns: [], mounts: 0, props: null, attach: true, slow: false };
+  /**
+   * true — очередь как SliceQueue в кубе: каждая четверть стартует только
+   * после конца предыдущей. В режиме slow четверти идут параллельно, и ход
+   * R2 длится 300 мс вместо честных 600 — сериализованные гонки на нём
+   * не воспроизводятся.
+   */
+  serial: boolean;
+} = { turns: [], mounts: 0, props: null, attach: true, slow: false, serial: false };
+
+// Цепочка «предыдущего поворота» для serial-режима — FIFO, как очередь куба.
+let serialTail: Promise<unknown> = Promise.resolve();
 
 jest.mock("@/components/cube/RubiksCube", () => ({
   __esModule: true,
@@ -58,6 +68,24 @@ jest.mock("@/components/cube/RubiksCube", () => ({
     useImperativeHandle(journal.attach ? ref : null, () => ({
       rotateSlice: (axis: "x" | "y" | "z", index: number, direction: number, duration = 300) => {
         journal.turns.push(`${axis}${index}${direction > 0 ? "+" : "-"}`);
+        if (journal.serial) {
+          // SliceQueue: старт строго после конца предыдущего; конец поворота —
+          // затем разрешение, порядком как в кубе.
+          const started = serialTail.then(
+            () =>
+              new Promise<boolean>((resolve) =>
+                setTimeout(() => {
+                  propsRef.current.onRotateEnd?.();
+                  resolve(true);
+                }, duration)
+              )
+          );
+          serialTail = started.then(
+            () => undefined,
+            () => undefined
+          );
+          return started;
+        }
         if (journal.slow) {
           // Тот же порядок, что в кубе: конец поворота — затем разрешение.
           return new Promise<boolean>((resolve) =>
@@ -118,6 +146,8 @@ beforeEach(() => {
   journal.props = null;
   journal.attach = true;
   journal.slow = false;
+  journal.serial = false;
+  serialTail = Promise.resolve();
 });
 
 // Гонки живут на фейковых таймерах; возвращаем настоящие после каждого теста.
@@ -522,11 +552,14 @@ describe("TrainerBoard: гонки ходов (ревью #268)", () => {
       expect(button.disabled).toBe(true);
     }
 
-    // Пока R2 доигрывает (t=700), отмена уже висит на busy, а её таймер
-    // (t=850) спит. Прокручиваем время отдельными act: на границе каждого
-    // React доигрывает commit и пассивные эффекты, и movesRef свежеет до
-    // пробуждения отмены — как в браузере, где между этими событиями всегда
-    // есть кадры отрисовки.
+    // Прокручиваем время отдельными act: на границе каждого React доигрывает
+    // commit и пассивные эффекты. Здесь подмена крутит четверти параллельно:
+    // R2 завершается (t=700) раньше таймера отмены (t=850), и это путь
+    // «отмена дожидается уже разрешившейся очереди». Случай, когда таймер
+    // будится посреди сериализованного R2 и продолжение пробуждается в одной
+    // микрозадачной цепи с записью хода, закрыт сюитой ниже на serial-подмене:
+    // ни один кадр отрисовки между dispatch и его же await-продолжением
+    // вклиниться не может.
     await act(async () => {
       await jest.advanceTimersByTimeAsync(300); // R2 доиграл, «R2» в строке
     });
@@ -541,6 +574,97 @@ describe("TrainerBoard: гонки ходов (ревью #268)", () => {
     // ход — пол-оборота он сам себе обратный, значит ещё две четверти R.
     // Модель осталась в «U».
     expect(journal.turns).toEqual(["y1-", "x1-", "x1-", "x1-", "x1-"]);
+    expect(movesLine().textContent).toBe("U");
+    expect(statusLine().textContent).not.toContain("средним слоем");
+  });
+});
+
+/*
+  Раунд 2 ревью #268: сериализованная очередь, как SliceQueue в кубе. R2 идёт
+  2×300 мс, а таймер отмены — 450 мс с момента клика: при «Отменить» в первые
+  ~150 мс R2 таймер будится ДО конца хода, и продолжение `await ownTail`
+  просыпается в той же микрозадачной цепи, что и разрешение последней четверти
+  с записью хода. Коммит React — задача Scheduler'а, кадр в эту цепь не
+  вклиниться: чтение last хода обязано видеть запись синхронно, без ожидания
+  пассивного эффекта.
+*/
+describe("TrainerBoard: отмена на сериализованной очереди (ревью #268, раунд 2)", () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+    journal.slow = true;
+    journal.serial = true;
+  });
+
+  const press = (init: KeyboardEventInit) => {
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, ...init }));
+    });
+  };
+
+  it("R2 в очереди и сразу «Отменить»: снимается R2, а не предыдущий U", async () => {
+    render(<TrainerBoard />);
+
+    act(() => {
+      faceButton("U").click();
+    });
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(400);
+    });
+    expect(movesLine().textContent).toBe("U");
+
+    // Сериализованный R2: четверти 400→700 и 700→1000. «Отменить» — сразу:
+    // её таймер горит на t=850, то есть внутри второй четверти R2.
+    act(() => {
+      halfFaceButton("R").click();
+    });
+    act(() => {
+      undoButton().click();
+    });
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(450); // t=850: таймер отмены, висит на очереди
+    });
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(150); // t=1000: R2 доиграл, отмена идёт в этой же цепи
+    });
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(700); // обратный к R2 (2×300) доигрывает, сверка чистая
+    });
+
+    // Физика равна модели: снят R2 — ещё две четверти R обратным пол-оборотом,
+    // а не предыдущий U (у него был бы y1+).
+    expect(journal.turns).toEqual(["y1-", "x1-", "x1-", "x1-", "x1-"]);
+    expect(journal.turns).not.toContain("y1+");
+    expect(movesLine().textContent).toBe("U");
+    expect(statusLine().textContent).not.toContain("средним слоем");
+  });
+
+  it("ход с клавиатуры в очереди и сразу «Отменить»: снимается он, не предыдущий", async () => {
+    render(<TrainerBoard />);
+
+    press({ code: "KeyU", key: "u" });
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(400);
+    });
+    expect(movesLine().textContent).toBe("U");
+
+    // R с клавиатуры: четверть 400→700. «Отменить» сразу — её таймер (t=850)
+    // будится после записи R (t=700), но без единого коммита между ними.
+    press({ code: "KeyR", key: "r" });
+    act(() => {
+      undoButton().click();
+    });
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(900); // t=1300: R доиграл, снятие стартовало в его цепи
+    });
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(400); // R′ доиграл
+    });
+
+    // Снят именно R (обратная четверть x1+), а не U (y1+).
+    expect(journal.turns).toEqual(["y1-", "x1-", "x1+"]);
+    expect(journal.turns).not.toContain("y1+");
     expect(movesLine().textContent).toBe("U");
     expect(statusLine().textContent).not.toContain("средним слоем");
   });
