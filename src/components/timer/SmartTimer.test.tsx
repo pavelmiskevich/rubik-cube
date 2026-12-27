@@ -453,10 +453,10 @@ describe("SmartTimer: READY не зависает (#222)", () => {
     expect(saveSolveMock).not.toHaveBeenCalled();
   });
 
-  it("пробел с Ctrl, Alt или Meta не взводит и не запускает", () => {
+  it("в покое пробел с модификатором остаётся доступен браузеру", () => {
     render(<SmartTimer />);
 
-    for (const modifier of [{ ctrlKey: true }, { altKey: true }, { metaKey: true }]) {
+    for (const modifier of [{ shiftKey: true }, { ctrlKey: true }, { altKey: true }, { metaKey: true }]) {
       fireEvent.keyDown(window, { code: "Space", key: " ", ...modifier });
       expect(state()).toBe("IDLE");
       fireEvent.keyUp(window, { code: "Space", key: " ", ...modifier });

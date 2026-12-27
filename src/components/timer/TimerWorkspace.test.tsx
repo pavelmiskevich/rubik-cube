@@ -362,6 +362,11 @@ describe("TimerWorkspace: тап-остановка не рождает клик
     expect(scramble()).toBe("скрамбл-2");
   });
 
+  function pointer(type: "pointerdown" | "pointercancel", pointerId: number) {
+    // При отсутствии PointerEvent среда тестов теряет pointerId из параметров события.
+    fireEvent(document.body, Object.assign(new Event(type, { bubbles: true, cancelable: true }), { pointerId }));
+  }
+
   it("после pointercancel независимый click() кнопки срабатывает (#222)", async () => {
     // Воспроизведение владельца: тап отменён — синтезированного клика не
     // будет, перехватчик обязан сняться, а не глушить чужие кнопки до таймаута.
@@ -373,11 +378,11 @@ describe("TimerWorkspace: тап-остановка не рождает клик
     expect(timer.getAttribute("data-state")).toBe("RUNNING");
 
     now += 5_000;
-    fireEvent.pointerDown(document.body);
+    pointer("pointerdown", 17);
     expect(timer.getAttribute("data-state")).toBe("STOPPED");
     await act(async () => {});
 
-    fireEvent.pointerCancel(document.body);
+    pointer("pointercancel", 17);
     act(() => screen.getByTestId("new-scramble").click());
 
     expect(scramble()).toBe("скрамбл-3");
@@ -394,7 +399,7 @@ describe("TimerWorkspace: тап-остановка не рождает клик
     expect(timer.getAttribute("data-state")).toBe("RUNNING");
 
     now += 5_000;
-    fireEvent.pointerDown(document.body);
+    pointer("pointerdown", 17);
     expect(timer.getAttribute("data-state")).toBe("STOPPED");
     await act(async () => {});
 
@@ -403,9 +408,10 @@ describe("TimerWorkspace: тап-остановка не рождает клик
     expect(scramble()).toBe("скрамбл-3");
   });
 
-  it("отмена своего указателя снимает перехватчик, и обычный клик проходит (#222)", async () => {
-    // Отменённый указатель не родит клик вообще — значит, и последующий
-    // клик с detail > 0 после отмены принадлежит чужому действию.
+  it.each([
+    { cancelled: 17, expected: "скрамбл-3" },
+    { cancelled: 23, expected: "скрамбл-2" },
+  ])("при остановке указателем 17 и отмене $cancelled остаётся $expected (#222)", async ({ cancelled, expected }) => {
     render(<TimerWorkspace canSave />);
     const timer = screen.getByTestId("timer");
 
@@ -414,13 +420,13 @@ describe("TimerWorkspace: тап-остановка не рождает клик
     expect(timer.getAttribute("data-state")).toBe("RUNNING");
 
     now += 5_000;
-    fireEvent.pointerDown(document.body);
+    pointer("pointerdown", 17);
     expect(timer.getAttribute("data-state")).toBe("STOPPED");
     await act(async () => {});
 
-    fireEvent.pointerCancel(document.body);
+    pointer("pointercancel", cancelled);
     fireEvent.click(screen.getByTestId("new-scramble"), { detail: 1 });
 
-    expect(scramble()).toBe("скрамбл-3");
+    expect(scramble()).toBe(expected);
   });
 });

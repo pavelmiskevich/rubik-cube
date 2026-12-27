@@ -174,17 +174,23 @@ export default function SmartTimer({
     );
   }, [canSave, setState, updateDisplay, clearSaveError, reportSaveError]);
 
+  // После ухода указателя, отмены жеста или потери фокуса отпускания можно не дождаться.
+  const disarm = useCallback(() => {
+    if (stateRef.current === "READY") {
+      setState("IDLE");
+      updateDisplay(0);
+    }
+  }, [setState, updateDisplay]);
+
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.code === "Space") event.preventDefault();
+      const space = event.code === "Space";
+      const modified = event.ctrlKey || event.altKey || event.metaKey || event.shiftKey;
+      if (space && stateRef.current === "IDLE" && modified) return;
+      if (space) event.preventDefault();
       if (event.repeat) return;
 
-      // Пробел с модификатором — системный шорткат (Cmd/Alt+Space), а не
-      // намерение стартовать: взведённый таймер зависал на зелёных 0.00 (#222).
-      const plainSpace =
-        event.code === "Space" && !event.ctrlKey && !event.altKey && !event.metaKey;
-
-      if (stateRef.current === "IDLE" && plainSpace) {
+      if (stateRef.current === "IDLE" && space) {
         arm();
       } else if (stateRef.current === "RUNNING") {
         stopTimer();
@@ -254,35 +260,22 @@ export default function SmartTimer({
       if (swallowPointerId !== null && event.pointerId === swallowPointerId) clearSwallowClick();
     };
 
-    // Переключение окна при удержании пробела: отпускание до страницы не
-    // дойдёт, READY разоружаем сразу при потере фокуса (#222).
-    const handleWindowBlur = () => {
-      if (stateRef.current === "READY") setState("IDLE");
-    };
-
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("keyup", handleKeyUp);
     window.addEventListener("pointerdown", handleWindowPointerDown);
     window.addEventListener("pointercancel", handleWindowPointerCancel);
-    window.addEventListener("blur", handleWindowBlur);
+    window.addEventListener("blur", disarm);
 
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("keyup", handleKeyUp);
       window.removeEventListener("pointerdown", handleWindowPointerDown);
       window.removeEventListener("pointercancel", handleWindowPointerCancel);
-      window.removeEventListener("blur", handleWindowBlur);
+      window.removeEventListener("blur", disarm);
       clearSwallowClick();
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
     };
-  }, [arm, setState, startTimer, stopTimer]);
-
-  const disarm = () => {
-    if (stateRef.current === "READY") {
-      setState("IDLE");
-      updateDisplay(0);
-    }
-  };
+  }, [arm, disarm, setState, startTimer, stopTimer]);
 
   const handlePointerDown = (event: React.PointerEvent) => {
     event.preventDefault();
@@ -315,18 +308,6 @@ export default function SmartTimer({
     }
   };
 
-  // Sliding off the timer is not a release: starting a solve the user never
-  // committed to would cost them the attempt, so an armed timer just disarms.
-  const handlePointerLeave = () => {
-    disarm();
-  };
-
-  // Системный жест или уведомление отнимают палец у страницы: отпускания не
-  // будет никогда, и READY разоружается так же, как при съезде (#222).
-  const handlePointerCancel = () => {
-    disarm();
-  };
-
   let colorClass = "text-text";
   if (timerState === "READY") colorClass = "text-success";
   else if (timerState === "STOPPED") colorClass = "text-muted";
@@ -338,8 +319,8 @@ export default function SmartTimer({
       data-state={timerState}
       onPointerDown={handlePointerDown}
       onPointerUp={handlePointerUp}
-      onPointerLeave={handlePointerLeave}
-      onPointerCancel={handlePointerCancel}
+      onPointerLeave={disarm}
+      onPointerCancel={disarm}
     >
       <div
         ref={timeDisplayRef}
