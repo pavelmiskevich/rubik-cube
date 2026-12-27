@@ -66,6 +66,33 @@ describe("3D-куб в покое", () => {
 
   const draws = (win: Cypress.AUTWindow) => (win as unknown as DrawCountingWindow).__draws;
 
+  /*
+   * Прирост счётчика за окно до тишины: считаем, пока 900 мс подряд не
+   * приходит ни одного вызова отрисовки (кадры поворота идут каждые
+   * 16–200 мс — тишина раньше времени не наступит), но не дольше 6 с.
+   * Фиксированный wait сюда не годится: цена кадра на программном WebGL
+   * непредсказуема, а фиксированное окно резало бы зелёный прогон на CI.
+   */
+  const quietDelta = (win: Cypress.AUTWindow, quietMs = 900, timeoutMs = 6000) => {
+    const start = draws(win);
+    let last = start;
+    let lastChange = Date.now();
+    const deadline = Date.now() + timeoutMs;
+    const step = (): Cypress.Chainable<number> =>
+      cy.wait(300, { log: false }).then(() => {
+        const now = draws(win);
+        if (now !== last) {
+          last = now;
+          lastChange = Date.now();
+        }
+        if (Date.now() - lastChange >= quietMs || Date.now() >= deadline) {
+          return cy.wrap(now - start, { log: false });
+        }
+        return step();
+      });
+    return step();
+  };
+
   it("не рисует, пока ничего не происходит", () => {
     cy.visit("/trainer");
     cy.get("canvas").should("exist");
@@ -94,17 +121,30 @@ describe("3D-куб в покое", () => {
      * зелёным даже без invalidate() в rotateSlice. На уроке OrbitControls
      * без дела (камеру никто не трогает, ручной жест по стикеру в режиме
      * «Посмотреть» отключён), поэтому прирост счётчика — это тики анимации.
-     * Убрать invalidate() из тика rotateSlice — и за окно замера приходят
-     * лишь 2–3 кадра монтирования и завершения (~600 вызовов) вместо
-     * 15–20 кадров поворота (>3000): порог 1500 такой прогон ловит.
+     *
+     * Тик `animate` меряет прогресс реальным временем и на каждый тик
+     * просит полный кадр сцены (~209 вызовов), поэтому тиков в поворот
+     * влезает столько, сколько машина успевает отрисовать. На GPU это
+     * 15–20 кадров, а в CI GitHub (Electron без GPU, программный WebGL)
+     * кадр стоил ~200 мс: за поворот приходило 2–3 кадра, и зелёный прогон
+     * давал 601 вызов — почти как красный. Отсюда два рычага: маленький
+     * холст (программный рендер тормозит именно заполнение пикселей) и
+     * скорость урока 0,5× (поворот 640 мс вместо 320). С ними даже на
+     * программном WebGL за окно приходят тысячи вызовов, а без invalidate()
+     * из тика rotateSlice — лишь кадры старта и завершения (<900): порог
+     * 1500 такой прогон ловит на любой машине.
      */
     driveTurn = true;
     cy.visit("/learn/notation");
     driveTurn = false;
     cy.get("canvas").should("exist");
+    // маленький холст: в CI без GPU цена кадра — это заполнение пикселей
+    cy.viewport(500, 400);
+    // поворот вдвое длиннее: больше тиков анимации попадает в окно замера
+    cy.contains("button", "0,5×").click();
     // куб собрался и отрисован: сцена вообще выходила на холст
     cy.window().should((win) => expect(draws(win)).to.be.greaterThan(50));
-    // остаток монтирования и INSTANT-расстановка старта пусть догорят
+    // остаток монтирования, ресайза и расстановки старта пусть догорят
     cy.wait(2500);
     // покой до поворота: иначе кадры расстановки исказили бы прирост
     let settled = 0;
@@ -116,17 +156,14 @@ describe("3D-куб в покое", () => {
       expect(draws(win)).to.equal(settled);
     });
 
-    let before = 0;
-    cy.window().then((win) => {
-      before = draws(win);
-    });
     cy.contains("button", "Шаг вперёд").click();
     // ход действительно сыграл: счётчик ходов сдвинулся
     cy.contains("Ход 1 из 1");
-    cy.wait(700); // длительность поворота 320 мс + запас на кадры
-    cy.window().should((win) => {
-      expect(draws(win) - before).to.be.greaterThan(1500);
-    });
+    cy.window().then((win) =>
+      quietDelta(win).then((delta) => {
+        expect(delta, `вызовов отрисовки за поворот: ${delta}`).to.be.greaterThan(1500);
+      })
+    );
     // анимация доиграна — покой вернулся сам, кадров никто не просит
     let after = 0;
     cy.window().then((win) => {
