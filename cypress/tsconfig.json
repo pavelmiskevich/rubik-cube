@@ -1,0 +1,9 @@
+{
+  "//": "Проверка типов спеки Cypress: корневой tsconfig исключает каталог cypress/, а Cypress на срезает типы при запуске — без этого файла npx tsc --noEmit спеки не видел вовсе (#229).",
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "types": ["cypress", "node"]
+  },
+  "include": ["**/*.ts", "../cypress.config.ts"],
+  "exclude": []
+}

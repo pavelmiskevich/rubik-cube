@@ -179,6 +179,18 @@ export function assign(cost: readonly (readonly number[])[]): number[] {
   const columns = rows === 0 ? 0 : cost[0].length;
   const INF = Number.POSITIVE_INFINITY;
 
+  /*
+    Некорректная стоимость ломает алгоритм: недостижимая delta остаётся
+    навсегда, и поиск свободной колонки не кончается никогда. Делаем её просто
+    очень большой — раскладка выйдет такой, будто этот вариант последний на
+    свете. Мусорные цвета отсекаются раньше (размер кадра, isTooDark), это
+    страховка от зависания вклада, а не способ распознать кубик (#224).
+  */
+  const IMPOSSIBLE = 1_000_000_000;
+  const safe = cost.map((row) =>
+    row.map((value) => (Number.isFinite(value) ? value : IMPOSSIBLE))
+  );
+
   // Нумерация с единицы: нулевой столбец — фиктивный, так короче сам алгоритм.
   const u = new Array<number>(rows + 1).fill(0);
   const v = new Array<number>(columns + 1).fill(0);
@@ -199,7 +211,7 @@ export function assign(cost: readonly (readonly number[])[]): number[] {
 
       for (let column = 1; column <= columns; column++) {
         if (used[column]) continue;
-        const reduced = cost[row0 - 1][column - 1] - u[row0] - v[column];
+        const reduced = safe[row0 - 1][column - 1] - u[row0] - v[column];
         if (reduced < least[column]) {
           least[column] = reduced;
           way[column] = column0;

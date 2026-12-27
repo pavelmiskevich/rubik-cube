@@ -359,6 +359,20 @@ describe("assign", () => {
     expect(result[2]).toBe(2);
     expect(result.slice(0, 2).sort()).toEqual([0, 1]);
   });
+
+  it("нечисловая стоимость не зацикливает алгоритм", () => {
+    // Строка целиком из NaN — это undefined-каналы микрокадра (#224): delta
+    // навсегда остаётся недостижимой, и поиск свободной колонки не кончается.
+    const cost = [
+      [Number.NaN, Number.NaN, Number.NaN],
+      [1, 2, 3],
+      [3, 2, 1],
+    ];
+    const result = assign(cost);
+
+    expect(result).toHaveLength(3);
+    expect([...result].sort()).toEqual([0, 1, 2]);
+  });
 });
 
 describe("isTooDark", () => {

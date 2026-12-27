@@ -194,11 +194,30 @@ describe("solveShort", () => {
       [edgePermutation[0], edgePermutation[1]] = [edgePermutation[1], edgePermutation[0]];
       return { ...state, edgePermutation };
     };
+    // Суммы ориентаций здесь кратны 3 и 2, поэтому прежняя проверка по
+    // одной лишь сумме пропускала значения вне диапазона: в Uint8Array они
+    // превращались в индекс за пределами таблиц, и поиск искал решение там,
+    // где его не существует, вместо того чтобы сказать об этом сразу.
+    const outOfRangeTwist = (state: CubeState): CubeState => ({
+      ...state,
+      cornerOrientation: [3, 0, 0, 0, 0, 0, 0, 0],
+    });
+    const negativeTwist = (state: CubeState): CubeState => ({
+      ...state,
+      cornerOrientation: [-1, 1, 0, 0, 0, 0, 0, 0],
+    });
+    const outOfRangeFlip = (state: CubeState): CubeState => ({
+      ...state,
+      edgeOrientation: [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    });
 
     it.each([
       ["перевёрнутое ребро", flipped],
       ["повёрнутый угол", twisted],
       ["два переставленных ребра", swapped],
+      ["угол с заворотом 3", outOfRangeTwist],
+      ["углы с заворотами -1 и 1", negativeTwist],
+      ["ребро с ориентацией 2", outOfRangeFlip],
     ])("%s — ошибка, а не зависание", (_, spoil) => {
       expect(() => solveShort(spoil(SOLVED_CUBE))).toThrow("не бывает");
     });
