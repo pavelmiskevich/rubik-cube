@@ -47,7 +47,15 @@ export default function SmartTimer({
   onSaveFailed,
 }: SmartTimerProps) {
   const [timerState, setTimerState] = useState<TimerState>("IDLE");
-  const [saveError, setSaveError] = useState<string | null>(null);
+  /*
+    Ошибка сохранения привязана к номеру замера (#207): ответ предыдущей
+    сборки может прийти, когда следующая уже идёт или записана. Сообщение без
+    номера выглядело ошибкой текущей сборки — теперь оно называет свою.
+  */
+  const [saveError, setSaveError] = useState<{ attempt: number; message: string } | null>(null);
+  // Зеркало состояния: обработчик ответа читает текущую ошибку синхронно
+  // и не трогает чужую попытку, пока перерисовка в пути.
+  const saveErrorRef = useRef(saveError);
   const timeDisplayRef = useRef<HTMLDivElement>(null);
 
   const stateRef = useRef<TimerState>("IDLE");
@@ -92,6 +100,18 @@ export default function SmartTimer({
     }
   }, []);
 
+  // Ошибкой владеет только свой номер замера: поздний ответ чужой сборки его
+  // ни ставит, ни снимает (#207).
+  const reportSaveError = useCallback((attempt: number, message: string) => {
+    saveErrorRef.current = { attempt, message };
+    setSaveError(saveErrorRef.current);
+  }, []);
+
+  const clearSaveError = useCallback(() => {
+    saveErrorRef.current = null;
+    setSaveError(null);
+  }, []);
+
   const setState = useCallback((next: TimerState) => {
     stateRef.current = next;
     setTimerState(next);
@@ -100,9 +120,9 @@ export default function SmartTimer({
 
   const arm = useCallback(() => {
     setState("READY");
-    setSaveError(null);
+    clearSaveError();
     updateDisplay(0);
-  }, [setState, updateDisplay]);
+  }, [setState, clearSaveError, updateDisplay]);
 
   const startTimer = useCallback(() => {
     setState("RUNNING");
@@ -137,19 +157,22 @@ export default function SmartTimer({
     saveSolve(Math.round(elapsed), scrambleRef.current, lessonSlugRef.current).then(
       (result) => {
         if (result.success) {
+          // Успех снимает сообщение, только если оно про эту сборку: поздний
+          // успех первой не должен скрывать отказ второй (#207).
+          if (saveErrorRef.current?.attempt === attempt) clearSaveError();
           onSavedRef.current?.(attempt, result.id);
           return;
         }
-        setSaveError(result.error);
+        reportSaveError(attempt, result.error);
         onSaveFailedRef.current?.(attempt);
       },
       (error) => {
         console.error("saveSolve failed", error);
-        setSaveError("Не удалось сохранить результат");
+        reportSaveError(attempt, "Не удалось сохранить результат");
         onSaveFailedRef.current?.(attempt);
       }
     );
-  }, [canSave, setState, updateDisplay]);
+  }, [canSave, setState, updateDisplay, clearSaveError, reportSaveError]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -243,7 +266,7 @@ export default function SmartTimer({
       )}
       {saveError && (
         <p className="mt-2 text-sm text-danger" role="alert">
-          {saveError}
+          Не записана сборка №{saveError.attempt}: {saveError.message}
         </p>
       )}
     </div>

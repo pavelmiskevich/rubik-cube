@@ -1,7 +1,8 @@
 /**
  * Правило лимита входа (#101): считаются только неудачи, по паре «адрес +
- * email» и по адресу целиком. Каждый тест получает свежий модуль — счётчики
- * живут в его памяти — и подменённые часы.
+ * email» и по адресу целиком. Попытки в полёте занимают то же место в лимите
+ * (#214): их резерв и снятие — здесь же. Каждый тест получает свежий модуль —
+ * счётчики живут в его памяти — и подменённые часы.
  */
 
 let throttle: typeof import("./loginThrottle");
@@ -13,6 +14,7 @@ beforeEach(async () => {
   jest.resetModules();
   // Счётчики живут на globalThis (общие для всех копий модуля) — чистим руками.
   delete (globalThis as { rateLimitBuckets?: unknown }).rateLimitBuckets;
+  delete (globalThis as { loginInFlight?: unknown }).loginInFlight;
   jest.useFakeTimers({ now: new Date("2026-01-01T00:00:00Z") });
   throttle = await import("./loginThrottle");
 });
@@ -84,6 +86,70 @@ describe("адрес целиком", () => {
     throttle.loginFailed(IP, "user49@example.com");
 
     expect(throttle.loginBlocked(IP, "anyone@example.com")).toBe(true);
+  });
+});
+
+describe("резерв активной попытки (#214)", () => {
+  const EMAIL = "ivan@example.com";
+  const reserveTimes = (n: number, ip = IP, email = EMAIL) =>
+    Array.from({ length: n }, () => throttle.loginTryReserve(ip, email));
+
+  it("пять зарезервированных попыток исчерпывают лимит пары, шестая отклоняется", () => {
+    expect(reserveTimes(5).every((release) => release !== null)).toBe(true);
+
+    expect(throttle.loginBlocked(IP, EMAIL)).toBe(true);
+    expect(throttle.loginTryReserve(IP, EMAIL)).toBeNull();
+  });
+
+  it("снятие резерва освобождает пару, неудач при этом нет", () => {
+    const releases = reserveTimes(5);
+    expect(throttle.loginTryReserve(IP, EMAIL)).toBeNull();
+
+    for (const release of releases) release?.();
+
+    expect(throttle.loginBlocked(IP, EMAIL)).toBe(false);
+    expect(throttle.loginTryReserve(IP, EMAIL)).not.toBeNull();
+  });
+
+  it("неудачи и попытки в полёте считаются вместе", () => {
+    throttle.loginFailed(IP, EMAIL);
+    throttle.loginFailed(IP, EMAIL);
+    throttle.loginFailed(IP, EMAIL);
+    throttle.loginFailed(IP, EMAIL);
+    expect(throttle.loginBlocked(IP, EMAIL)).toBe(false);
+
+    expect(throttle.loginTryReserve(IP, EMAIL)).not.toBeNull();
+    expect(throttle.loginBlocked(IP, EMAIL)).toBe(true);
+    expect(throttle.loginTryReserve(IP, EMAIL)).toBeNull();
+  });
+
+  it("пятьдесят активных попыток с разными почтами блокируют адрес, снятие одной освобождает место", () => {
+    const releases = Array.from({ length: 50 }, (_, i) =>
+      throttle.loginTryReserve(IP, `user${i}@example.com`)
+    );
+    expect(releases.every((release) => release !== null)).toBe(true);
+
+    expect(throttle.loginBlocked(IP, "fresh@example.com")).toBe(true);
+    expect(throttle.loginTryReserve(IP, "fresh@example.com")).toBeNull();
+
+    releases[0]?.();
+
+    expect(throttle.loginTryReserve(IP, "fresh@example.com")).not.toBeNull();
+    expect(throttle.loginTryReserve(NEIGHBOUR_IP, "fresh@example.com")).not.toBeNull();
+  });
+
+  it("повторное снятие ничего не отнимает: лимит не растягивается", () => {
+    const release = throttle.loginTryReserve(IP, EMAIL);
+    release?.();
+    release?.();
+
+    expect(reserveTimes(6).filter((r) => r !== null)).toHaveLength(5);
+  });
+
+  it("сосед по адресу со своей почтой резервирует отдельно, пока адрес не исчерпан", () => {
+    expect(throttle.loginTryReserve(IP, EMAIL)).not.toBeNull();
+    expect(throttle.loginTryReserve(IP, "maria@example.com")).not.toBeNull();
+    expect(throttle.loginBlocked(NEIGHBOUR_IP, "petr@example.com")).toBe(false);
   });
 });
 

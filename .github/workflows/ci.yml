@@ -64,6 +64,10 @@ jobs:
       - name: Typecheck
         run: npx tsc --noEmit
 
+      # Спеки Cypress корневой tsconfig исключает — у них свой проект (#229).
+      - name: Typecheck cypress
+        run: npm run typecheck:cypress
+
       - name: Unit tests
         run: npm test
 

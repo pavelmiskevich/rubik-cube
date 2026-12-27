@@ -26,6 +26,14 @@ const NETWORK_ERROR = "Не получилось связаться с сайт�
 export default function RegisterPage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  /*
+    #204: по завершении действия формы React зовёт form.reset() и стирает
+    неуправляемые поля — имя и почту приходилось набирать заново. Держим их в
+    состоянии (управляемые поля переживают сброс), пароль намеренно нет: с
+    неудачной попыткой он очищается, и просим ввести его заново.
+  */
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
   const router = useRouter();
 
   async function handleSubmit(formData: FormData) {
@@ -64,6 +72,8 @@ export default function RegisterPage() {
             autoComplete="name"
             maxLength={NAME_MAX_LENGTH}
             required
+            value={name}
+            onChange={(event) => setName(event.currentTarget.value)}
           />
           <Field
             label="Электронная почта"
@@ -72,6 +82,8 @@ export default function RegisterPage() {
             autoComplete="email"
             maxLength={EMAIL_MAX_LENGTH}
             required
+            value={email}
+            onChange={(event) => setEmail(event.currentTarget.value)}
           />
           <Field
             label="Пароль"
@@ -82,6 +94,11 @@ export default function RegisterPage() {
             maxLength={PASSWORD_MAX_BYTES}
             required
           />
+          {error && (
+            <p className="text-xs text-muted">
+              Пароль после неудачной попытки введите заново.
+            </p>
+          )}
           <Button type="submit" disabled={loading} className="w-full">
             {loading ? "Загрузка..." : "Зарегистрироваться"}
           </Button>

@@ -29,12 +29,18 @@ jobs:
           shellcheck deploy/rubik-cube-deploy deploy/rubik-cube-deploy-ssh
           deploy/rubik-cube-backup deploy/rubik-cube-backup-ssh
           deploy/test/backup.test.sh deploy/test/deploy.test.sh
-          deploy/test/backup-snapshot.test.sh deploy/uptime-check
+          deploy/test/backup-snapshot.test.sh deploy/test/release-line.test.sh
+          deploy/uptime-check
 
       # Порядок выкладки, откат и блокировка (#121). Root не нужен: стенд во
       # временном каталоге, а Docker раннеру доступен и так.
       - name: Deploy script test
         run: bash deploy/test/deploy.test.sh
+
+      # Проверка релизного тега из deploy.yml на длинной истории (#217).
+      # Нужен только git, стенд — временный git-репозиторий.
+      - name: Release line test
+        run: bash deploy/test/release-line.test.sh
 
       - name: Install age
         run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends age
