@@ -89,7 +89,7 @@ test("после отказа при создании потока следую�
   jest.mocked(createShortSolverWorker).mockImplementationOnce(() => {
     throw new DOMException("Создание потока запрещено", "SecurityError");
   });
-  const { result, rerender } = renderHook(
+  const { result, rerender, unmount } = renderHook(
     (state: CubeState) => useShortSolution(state, true),
     { initialProps: state1 }
   );
@@ -101,6 +101,8 @@ test("после отказа при создании потока следую�
   expect(workers[0].posted).toEqual([{ id: 1, state: state2 }]);
   act(() => workers[0].onmessage?.({ data: movesResponse(1, "U R") } as MessageEvent<ShortSolveResponse>));
   expect(result.current).toEqual({ kind: "moves", moves: "U R", count: 2 });
+  unmount();
+  expect(workers[0].killed).toBe(true);
 });
 
 test.each(["onerror", "onmessageerror"] as const)("после %s новую позицию решает свежий поток (#138)", (event) => {
