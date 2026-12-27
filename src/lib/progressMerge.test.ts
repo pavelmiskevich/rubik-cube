@@ -2,6 +2,7 @@ import {
   LOCAL_PROGRESS_KEY,
   writeLocalProgress,
   type ProgressEntry,
+  type ProgressKeyLock,
   type ProgressMap,
 } from "./lessonProgress";
 import {
@@ -273,29 +274,15 @@ describe("mergeLocalProgress × writeLocalProgress — #208: взаимное и
   /*
     Взаимное исключение доступа к ключу прогресса принимается аргументом:
     в браузере это Web Locks (`navigator.locks`), в тестах — детерминированная
-    обещательная очередь ниже. Пока реализации координатор не знают, вызовы
-    с лишним аргументом идут через приведение типа — сам факт, что аргумент ни
-   куда не принимается, и есть проверяемый дефект (#208).
+    обещательная очередь ниже.
   */
-  type KeyLock = <T>(section: () => T) => Promise<T>;
-  const mergeWithLock = mergeLocalProgress as unknown as (
-    storage: LocalProgressStore | null,
-    send: (local: ProgressMap) => Promise<MergeLessonProgressResult>,
-    lock?: KeyLock
-  ) => Promise<LocalMergeOutcome>;
-  const writeWithLock = writeLocalProgress as unknown as (
-    storage: LocalProgressStore | null,
-    slug: string,
-    entry: ProgressEntry,
-    lock?: KeyLock
-  ) => Promise<void>;
 
   /**
    * Инжектируемый мьютекс: каждая критическая секция начинается только после
    * завершения предыдущей — те же гарантии, что у `navigator.locks`, но без
    * браузера и без гонок планировщика.
    */
-  function fakeKeyLock(): KeyLock {
+  function fakeKeyLock(): ProgressKeyLock {
     let tail: Promise<unknown> = Promise.resolve();
     return <T>(section: () => T): Promise<T> => {
       const result = tail.then(section);
@@ -359,10 +346,10 @@ describe("mergeLocalProgress × writeLocalProgress — #208: взаимное и
     const lock = fakeKeyLock();
     const saved = { [LOCAL_PROGRESS_KEY]: JSON.stringify({ [slug]: e(1, false) }) };
     const { store, base, other } = boundaryStorage(saved, (b) =>
-      writeWithLock(b, lateSlug, e(3, true), lock)
+      writeLocalProgress(b, lateSlug, e(3, true), lock)
     );
 
-    await expect(mergeWithLock(store, ok(1), lock)).resolves.toBe("merged");
+    await expect(mergeLocalProgress(store, ok(1), lock)).resolves.toBe("merged");
     await other();
 
     // Критерий приёмки #208: запись, не попавшая в отправленный снимок, либо
@@ -385,10 +372,10 @@ describe("mergeLocalProgress × writeLocalProgress — #208: взаимное и
       }),
     };
     const { store, base, other } = boundaryStorage(saved, (b) =>
-      writeWithLock(b, lateSlug, e(3, true), lock)
+      writeLocalProgress(b, lateSlug, e(3, true), lock)
     );
 
-    await expect(mergeWithLock(store, ok(0), lock)).resolves.toBe("unchanged");
+    await expect(mergeLocalProgress(store, ok(0), lock)).resolves.toBe("unchanged");
     await other();
 
     // Очистка удаляет только отправленный снимок: и поздняя запись, и уроки
@@ -403,9 +390,9 @@ describe("mergeLocalProgress × writeLocalProgress — #208: взаимное и
     const lock = fakeKeyLock();
     const saved = { [LOCAL_PROGRESS_KEY]: JSON.stringify({ [slug]: e(1, false) }) };
     const lateSend = ok(1);
-    const { store, base, other } = boundaryStorage(saved, (b) => mergeWithLock(b, lateSend, lock));
+    const { store, base, other } = boundaryStorage(saved, (b) => mergeLocalProgress(b, lateSend, lock));
 
-    await writeWithLock(store, lateSlug, e(3, true), lock);
+    await writeLocalProgress(store, lateSlug, e(3, true), lock);
     await other();
 
     // Обратный порядок: шаг дописан до снимка очистки, поэтому в отправку не
@@ -418,7 +405,7 @@ describe("mergeLocalProgress × writeLocalProgress — #208: взаимное и
     const restore = stubNavigator({}); // ни Web Locks, ни координатора — старый круг попыток
     try {
       const storage = memoryStorage();
-      await writeWithLock(storage, slug, e(2, true));
+      await writeLocalProgress(storage, slug, e(2, true));
       expect(JSON.parse(storage.data[LOCAL_PROGRESS_KEY])).toEqual({ [slug]: e(2, true) });
 
       await expect(mergeLocalProgress(storage, ok(1))).resolves.toBe("merged");
@@ -435,7 +422,7 @@ describe("mergeLocalProgress × writeLocalProgress — #208: взаимное и
     const restore = stubNavigator({ locks: { request } });
     try {
       const storage = memoryStorage();
-      await writeWithLock(storage, slug, e(1, false));
+      await writeLocalProgress(storage, slug, e(1, false));
       expect(request).toHaveBeenCalledWith(LOCAL_PROGRESS_KEY, expect.any(Function));
       expect(JSON.parse(storage.data[LOCAL_PROGRESS_KEY])).toEqual({ [slug]: e(1, false) });
     } finally {

@@ -18,6 +18,7 @@ import {
   parseStoredProgress,
   sanitizeProgressMap,
   type ProgressEntry,
+  type ProgressKeyLock,
   type ProgressMap,
   type ProgressStorage,
 } from "@/lib/lessonProgress";
@@ -79,13 +80,19 @@ export type LocalMergeOutcome = "nothing-local" | "unchanged" | "merged" | "fail
  * Записи, сделанные в другой вкладке во время запроса или перечитывания
  * очистки, остаются локально и ждут следующего переноса (#195, #208).
  *
+ * Очистка идёт под взаимным исключением доступа к ключу (аргумент `lock`,
+ * по умолчанию — Web Locks, см. `lessonProgress.ts`): шаг, записанный второй
+ * вкладкой в самый момент `removeItem`/`setItem`, либо остаётся локально, либо
+ * доезжает следующим переносом. Сетевой `send` под замок не берётся.
+ *
  * Никогда не бросает: вход не должен падать из-за прогресса. Неудача пишется
  * в лог, а локальная копия остаётся до следующей попытки — повторное слияние
  * той же копии безвредно, правило идемпотентно.
  */
 export async function mergeLocalProgress(
   storage: LocalProgressStore | null,
-  send: (local: ProgressMap) => Promise<MergeLessonProgressResult>
+  send: (local: ProgressMap) => Promise<MergeLessonProgressResult>,
+  lock?: ProgressKeyLock
 ): Promise<LocalMergeOutcome> {
   if (!storage) return "nothing-local";
 
@@ -111,22 +118,29 @@ export async function mergeLocalProgress(
   }
 
   try {
-    // #208: очистка перечитывает ключ внутри `mutateStoredProgress` и перед
-    // самой записью, а удаляет только записи, всё ещё равные отправленному
-    // снимку: всё, что вторая вкладка дописала после перечитывания, остаётся
-    // локально и доезжает при следующем переносе. Если очистку постоянно
-    // опережают, она отступает — перенос уже подтверждён сервером.
-    mutateStoredProgress(storage, (current) => {
-      let changed = false;
-      for (const slug of Object.keys(local)) {
-        // Сравниваем исходные записи: проверка курса могла прижать шаг к последнему.
-        if (JSON.stringify(current[slug]) === JSON.stringify(snapshot[slug])) {
-          delete current[slug];
-          changed = true;
+    // #208: очистка перечитывает ключ внутри `mutateStoredProgress` и удаляет
+    // или перезаписывает только записи, всё ещё равные отправленному снимку,
+    // причём весь цикл чтения-проверки-записи идёт под замком ключа: шаг,
+    // который вторая вкладка дописывает в момент `removeItem`/`setItem`, не
+    // затирается — он либо остаётся локально, либо доезжает следующим
+    // переносом. Если очистку постоянно опережают писатели вне замка, она
+    // отступает — перенос уже подтверждён сервером.
+    await mutateStoredProgress(
+      storage,
+      (current) => {
+        let changed = false;
+        for (const slug of Object.keys(local)) {
+          // Сравниваем исходные записи: проверка курса могла прижать шаг к последнему.
+          if (JSON.stringify(current[slug]) === JSON.stringify(snapshot[slug])) {
+            delete current[slug];
+            changed = true;
+          }
         }
-      }
-      return changed ? current : null;
-    });
+        return changed ? current : null;
+      },
+      false,
+      lock
+    );
   } catch (error) {
     console.warn("clearing local progress failed", error);
   }
