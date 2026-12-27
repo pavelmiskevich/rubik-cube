@@ -256,7 +256,7 @@ describe("mergeLocalProgress — перенос прогресса аноним�
   });
 });
 
-describe("mergeLocalProgress — #208: запись между перечитыванием очистки и записью", () => {
+describe("mergeLocalProgress × writeLocalProgress — #208: взаимное исключение на границе removeItem/setItem", () => {
   const slug = LESSONS[0].slug;
   const lateSlug = LESSONS[1].slug;
   const ok = (written: number) =>
@@ -270,73 +270,176 @@ describe("mergeLocalProgress — #208: запись между перечиты�
     jest.restoreAllMocks();
   });
 
+  /*
+    Взаимное исключение доступа к ключу прогресса принимается аргументом:
+    в браузере это Web Locks (`navigator.locks`), в тестах — детерминированная
+    обещательная очередь ниже. Пока реализации координатор не знают, вызовы
+    с лишним аргументом идут через приведение типа — сам факт, что аргумент ни
+   куда не принимается, и есть проверяемый дефект (#208).
+  */
+  type KeyLock = <T>(section: () => T) => Promise<T>;
+  const mergeWithLock = mergeLocalProgress as unknown as (
+    storage: LocalProgressStore | null,
+    send: (local: ProgressMap) => Promise<MergeLessonProgressResult>,
+    lock?: KeyLock
+  ) => Promise<LocalMergeOutcome>;
+  const writeWithLock = writeLocalProgress as unknown as (
+    storage: LocalProgressStore | null,
+    slug: string,
+    entry: ProgressEntry,
+    lock?: KeyLock
+  ) => Promise<void>;
+
   /**
-   * Хранилище, моделирующее чередование из ишью: N-е чтение ключа прогресса
-   * возвращает значение как есть, но сразу после этого вторая вкладка делает
-   * свою запись — очистка прочитала значение, а удалить или перезаписать его
-   * ещё не успела.
+   * Инжектируемый мьютекс: каждая критическая секция начинается только после
+   * завершения предыдущей — те же гарантии, что у `navigator.locks`, но без
+   * браузера и без гонок планировщика.
    */
-  function storageWithLateWrite(
-    initial: Record<string, string>,
-    readBeforeWrite: number,
-    lateWrite: (base: ReturnType<typeof memoryStorage>) => void
-  ): { store: LocalProgressStore; base: ReturnType<typeof memoryStorage> } {
-    const base = memoryStorage(initial);
-    let reads = 0;
-    let fired = false;
-    const store: LocalProgressStore = {
-      getItem: (key) => {
-        const value = base.getItem(key);
-        if (key === LOCAL_PROGRESS_KEY && !fired && ++reads === readBeforeWrite) {
-          fired = true;
-          lateWrite(base);
-        }
-        return value;
-      },
-      setItem: (key, value) => base.setItem(key, value),
-      removeItem: (key) => base.removeItem(key),
+  function fakeKeyLock(): KeyLock {
+    let tail: Promise<unknown> = Promise.resolve();
+    return <T>(section: () => T): Promise<T> => {
+      const result = tail.then(section);
+      tail = result.then(
+        () => undefined,
+        () => undefined
+      );
+      return result;
     };
-    return { store, base };
   }
 
-  // Чтение №1 — снимок копии для отправки, чтение №2 — перечитывание внутри
-  // очистки после ответа сервера.
-  it("новый шаг, записанный перед removeItem, остаётся локально и доезжает при повторе", async () => {
+  /**
+   * Хранилище чередования из #208 без привязки к номеру внутреннего чтения:
+   * в момент первого обращения к `setItem` или `removeItem` ключа прогресса —
+   * непосредственно перед тем, как обращение изменит данные, — стартует
+   * операция второй вкладки. Дописать или удалить своё она успевает тогда,
+   * когда её пустит взаимное исключение; без него — прямо под очистку.
+   */
+  function boundaryStorage(
+    initial: Record<string, string>,
+    onBoundary: (base: ReturnType<typeof memoryStorage>) => Promise<unknown> | void
+  ): {
+    store: LocalProgressStore;
+    base: ReturnType<typeof memoryStorage>;
+    other: () => Promise<unknown>;
+  } {
+    const base = memoryStorage(initial);
+    let started = false;
+    let other: Promise<unknown> = Promise.resolve();
+    const start = (key: string) => {
+      if (key === LOCAL_PROGRESS_KEY && !started) {
+        started = true;
+        other = Promise.resolve(onBoundary(base));
+      }
+    };
+    const store: LocalProgressStore = {
+      getItem: (key) => base.getItem(key),
+      setItem: (key, value) => {
+        start(key);
+        base.setItem(key, value);
+      },
+      removeItem: (key) => {
+        start(key);
+        base.removeItem(key);
+      },
+    };
+    return { store, base, other: () => other };
+  }
+
+  /** Подмена `globalThis.navigator` со строгим восстановлением после теста. */
+  function stubNavigator(value: unknown): () => void {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", { value, configurable: true, writable: true });
+    return () => {
+      if (descriptor) Object.defineProperty(globalThis, "navigator", descriptor);
+      else delete (globalThis as unknown as Record<string, unknown>).navigator;
+    };
+  }
+
+  it("запись второй вкладки, запущенная в момент removeItem, остаётся локально и доезжает при повторе", async () => {
+    const lock = fakeKeyLock();
     const saved = { [LOCAL_PROGRESS_KEY]: JSON.stringify({ [slug]: e(1, false) }) };
-    const { store, base } = storageWithLateWrite(saved, 2, (storage) =>
-      writeLocalProgress(storage, slug, e(2, true))
+    const { store, base, other } = boundaryStorage(saved, (b) =>
+      writeWithLock(b, lateSlug, e(3, true), lock)
     );
 
-    await expect(mergeLocalProgress(store, ok(1))).resolves.toBe("merged");
+    await expect(mergeWithLock(store, ok(1), lock)).resolves.toBe("merged");
+    await other();
 
-    // Критерий приёмки: обновление либо остаётся локально, либо подтверждено
-    // сервером. Здесь — остаётся, и следующий перенос его отвезёт.
-    expect(JSON.parse(base.data[LOCAL_PROGRESS_KEY])).toEqual({ [slug]: e(2, true) });
+    // Критерий приёмки #208: запись, не попавшая в отправленный снимок, либо
+    // остаётся локально, либо подтверждена сервером. Здесь — остаётся, и
+    // следующий перенос её отвезёт.
+    expect(JSON.parse(base.data[LOCAL_PROGRESS_KEY])).toEqual({ [lateSlug]: e(3, true) });
 
     const retry = ok(1);
     await expect(mergeLocalProgress(base, retry)).resolves.toBe("merged");
-    expect(retry).toHaveBeenCalledWith({ [slug]: e(2, true) });
+    expect(retry).toHaveBeenCalledWith({ [lateSlug]: e(3, true) });
     expect(base.data).toEqual({});
   });
 
-  it("урок другой вкладки, записанный перед setItem, не затирается вместе с остальным", async () => {
+  it("запись, запущенная в момент setItem, не затирается остатком очистки", async () => {
+    const lock = fakeKeyLock();
     const saved = {
       [LOCAL_PROGRESS_KEY]: JSON.stringify({
         [slug]: e(1, false),
         "retired-test-lesson": e(1, true),
       }),
     };
-    const { store, base } = storageWithLateWrite(saved, 2, (storage) =>
-      writeLocalProgress(storage, lateSlug, e(3, true))
+    const { store, base, other } = boundaryStorage(saved, (b) =>
+      writeWithLock(b, lateSlug, e(3, true), lock)
     );
 
-    await expect(mergeLocalProgress(store, ok(0))).resolves.toBe("unchanged");
+    await expect(mergeWithLock(store, ok(0), lock)).resolves.toBe("unchanged");
+    await other();
 
-    // Очистка обязана удалить только отправленный снимок: и поздняя запись,
-    // и уроки чужой версии курса остаются на месте.
+    // Очистка удаляет только отправленный снимок: и поздняя запись, и уроки
+    // чужой версии курса остаются на месте.
     expect(JSON.parse(base.data[LOCAL_PROGRESS_KEY])).toEqual({
       [lateSlug]: e(3, true),
       "retired-test-lesson": e(1, true),
     });
+  });
+
+  it("запись идёт первой: очистка, запущенная в момент её setItem, шаг не теряет", async () => {
+    const lock = fakeKeyLock();
+    const saved = { [LOCAL_PROGRESS_KEY]: JSON.stringify({ [slug]: e(1, false) }) };
+    const lateSend = ok(1);
+    const { store, base, other } = boundaryStorage(saved, (b) => mergeWithLock(b, lateSend, lock));
+
+    await writeWithLock(store, lateSlug, e(3, true), lock);
+    await other();
+
+    // Обратный порядок: шаг дописан до снимка очистки, поэтому в отправку не
+    // попал — и обязан остаться локально, а не быть перезаписанным очисткой.
+    expect(lateSend).toHaveBeenCalledWith({ [slug]: e(1, false) });
+    expect(JSON.parse(base.data[LOCAL_PROGRESS_KEY])).toEqual({ [lateSlug]: e(3, true) });
+  });
+
+  it("фолбэк без координатора и без navigator.locks работает как раньше и не бросает", async () => {
+    const restore = stubNavigator({}); // ни Web Locks, ни координатора — старый круг попыток
+    try {
+      const storage = memoryStorage();
+      await writeWithLock(storage, slug, e(2, true));
+      expect(JSON.parse(storage.data[LOCAL_PROGRESS_KEY])).toEqual({ [slug]: e(2, true) });
+
+      await expect(mergeLocalProgress(storage, ok(1))).resolves.toBe("merged");
+      expect(storage.data).toEqual({});
+    } finally {
+      restore();
+    }
+  });
+
+  it("при доступном navigator.locks блокировка берётся под именем ключа прогресса", async () => {
+    const request = jest.fn(
+      (_name: string, callback: () => unknown) => Promise.resolve().then(callback)
+    );
+    const restore = stubNavigator({ locks: { request } });
+    try {
+      const storage = memoryStorage();
+      await writeWithLock(storage, slug, e(1, false));
+      expect(request).toHaveBeenCalledWith(LOCAL_PROGRESS_KEY, expect.any(Function));
+      expect(JSON.parse(storage.data[LOCAL_PROGRESS_KEY])).toEqual({ [slug]: e(1, false) });
+    } finally {
+      restore();
+    }
   });
 });
