@@ -50,10 +50,16 @@ export async function saveSolve(
     return { success: false, error: "Войдите, чтобы сохранять результаты" };
   }
 
-  // Округляем до проверки: иначе дробное из (0, 0.5) проходит валидацию,
+  // Конечность и потолок — по исходному значению: Math.round бросает
+  // TypeError на BigInt, а доля миллисекунды сверх часового потолка
+  // округлялась вниз и проходила проверку (#223).
+  if (!Number.isFinite(timeMs) || timeMs > MAX_SOLVE_MS) {
+    return { success: false, error: "Некорректное время сборки" };
+  }
+  // Округляем до проверки нуля: иначе дробное из (0, 0.5) проходит валидацию,
   // округляется до 0 мс и навсегда портит «Лучшую» сборку (#223).
   const roundedMs = Math.round(timeMs);
-  if (!Number.isFinite(timeMs) || roundedMs <= 0 || roundedMs > MAX_SOLVE_MS) {
+  if (roundedMs <= 0) {
     return { success: false, error: "Некорректное время сборки" };
   }
 

@@ -33,6 +33,10 @@ const plain = LESSONS.find((lesson) => !lesson.practice)!;
 /** Что ушло в базу последним вызовом solve.create. */
 const written = () => create.mock.calls.at(-1)?.[0].data;
 
+/** Ключи окон лимита частоты: отказ по времени обязан наступать до их траты. */
+const spentLimitKeys = () =>
+  [...((globalThis as { rateLimitBuckets?: Map<string, unknown> }).rateLimitBuckets ?? new Map()).keys()];
+
 beforeEach(() => {
   auth.mockReset();
   upsert.mockReset();
@@ -125,6 +129,28 @@ describe("saveSolve", () => {
 
     expect(result).toEqual({ success: false, error: "Некорректное время сборки" });
     expect(create).not.toHaveBeenCalled();
+    expect(spentLimitKeys()).toEqual([]);
+  });
+
+  it("значение на долю миллисекунды выше часового потолка отклоняется (#223)", async () => {
+    // 3 600 000,1 мс: округление до проверки давало ровно потолок, и
+    // «забытый работающим таймер» час проходил валидацию.
+    const HOUR_MS = 60 * 60 * 1000;
+    const result = await saveSolve(HOUR_MS + 0.1, "R U");
+
+    expect(result).toEqual({ success: false, error: "Некорректное время сборки" });
+    expect(create).not.toHaveBeenCalled();
+    expect(spentLimitKeys()).toEqual([]);
+  });
+
+  it("BigInt вместо числа — структурированный отказ, а не TypeError (#223)", async () => {
+    // Math.round(BigInt) бросает TypeError: точка входа обязана отвечать
+    // тем же отказом, что и для прочего некорректного времени.
+    const result = await saveSolve(12n as unknown as number, "R U");
+
+    expect(result).toEqual({ success: false, error: "Некорректное время сборки" });
+    expect(create).not.toHaveBeenCalled();
+    expect(spentLimitKeys()).toEqual([]);
   });
 
   it("недоступная база даёт размеченную ошибку, а не исключение", async () => {
