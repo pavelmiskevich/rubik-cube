@@ -44,8 +44,13 @@ describe(`нагрузка: куб на /trainer, фаза ${phase}`, () => {
     // момента открывает окно замера. cy.log в stdout прогона не попадает,
     // поэтому рендерер — в маркере. Отложенный cy.then: значение renderer
     // готово только после выполнения cy.window().then.
-    const writeMarker = () =>
-      cy.then(() => cy.writeFile("load-marker.txt", `${phase} renderer=${renderer}`));
+    const writeMarker = () => {
+      const id = Cypress.env("markerId");
+      // При ручном запуске без обёртки файл не нужен.
+      if (typeof id === "string" && /^[a-f0-9]{32}$/.test(id)) {
+        cy.then(() => cy.writeFile(`review/load-${id}.txt`, `${phase} renderer=${renderer}`));
+      }
+    };
 
     if (phase === "idle") {
       writeMarker();

@@ -106,4 +106,10 @@ async function resolveOwnedBrowser(deps) {
   };
 }
 
-module.exports = { parseDevToolsActivePort, isOwnedBy, resolveOwnedBrowser };
+/** Кроме запущенного процесса завершаем только подтверждённое дерево браузера. */
+function killRoots(launcherPid, instance) {
+  const root = instance?.browserRoot;
+  return root && String(root) !== String(launcherPid) ? [launcherPid, root] : [launcherPid];
+}
+
+module.exports = { parseDevToolsActivePort, isOwnedBy, resolveOwnedBrowser, killRoots };

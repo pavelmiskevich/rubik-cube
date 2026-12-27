@@ -16,34 +16,40 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
-$marker = Join-Path (Get-Location) 'load-marker.txt'
-Remove-Item $marker -ErrorAction SilentlyContinue
-$log = Join-Path $env:TEMP "cypress-qa-$Phase.log"
+# Файл для обмена со сценарием лежит в игнорируемом каталоге проекта.
+$markerId = [guid]::NewGuid().ToString('N')
+$marker = Join-Path (Get-Location) "review/load-$markerId.txt"
+$log = Join-Path $env:TEMP "cypress-qa-$Phase-$markerId.log"
 
-# qa-спека лежит вне specPattern (CI её не видит), поэтому прогон идёт с
-# временным переопределением specPattern через --config.
-$cy = Start-Process -FilePath 'npx.cmd' -ArgumentList @(
-  'cypress', 'run',
-  '--config', 'specPattern=cypress/qa/*.cy.ts',
-  '--spec', 'cypress/qa/load-cube.cy.ts', '--env', "phase=$Phase"
-) -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru -NoNewWindow
+try {
+  # qa-спека лежит вне specPattern (CI её не видит), поэтому прогон идёт с
+  # временным переопределением specPattern через --config.
+  $cy = Start-Process -FilePath 'npx.cmd' -ArgumentList @(
+    'cypress', 'run',
+    '--config', 'specPattern=cypress/qa/*.cy.ts',
+    '--spec', 'cypress/qa/load-cube.cy.ts', '--env', "phase=$Phase,markerId=$markerId"
+  ) -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru -NoNewWindow
 
-# Дедлайн маркера — 360 с: на нагруженной агентской машине (~50 узлов Node)
-# запуск Cypress/Electron в headless доходил до ~240 с, старых 180 с не хватало.
-$deadline = (Get-Date).AddSeconds(360)
-while (-not (Test-Path $marker) -and (Get-Date) -lt $deadline -and -not $cy.HasExited) { Start-Sleep -Milliseconds 500 }
-if (-not (Test-Path $marker)) {
-  if (-not $cy.HasExited) { try { $cy.Kill() } catch { } }
-  throw "load-marker.txt не появился — Cypress не дошёл до страницы, см. $log"
+  # Дедлайн маркера — 360 с: на нагруженной агентской машине (~50 узлов Node)
+  # запуск Cypress/Electron в headless доходил до ~240 с, старых 180 с не хватало.
+  $deadline = (Get-Date).AddSeconds(360)
+  while (-not (Test-Path -LiteralPath $marker) -and (Get-Date) -lt $deadline -and -not $cy.HasExited) { Start-Sleep -Milliseconds 500 }
+  if (-not (Test-Path -LiteralPath $marker)) {
+    if (-not $cy.HasExited) { try { $cy.Kill() } catch { } }
+    throw "Маркер замера не появился — Cypress не дошёл до страницы, см. $log"
+  }
+  Write-Output ("MARK," + $Label)
+
+  & powershell -NoProfile -ExecutionPolicy Bypass -File scripts/qa/load-window.ps1 `
+    -Label $Label -Seconds $Seconds -CsvPath $CsvPath `
+    -DevPort $DevPort -ExtraRootPids $cy.Id -BrowserNamePattern '^Cypress'
+
+  if ($LASTEXITCODE -ne 0) { throw "Ошибка замера нагрузки ($LASTEXITCODE)" }
+  $cy.WaitForExit()
+  # в маркере, кроме фазы, фактический WebGL-рендерер Electron (cy.log в stdout не попадает)
+  Write-Output ("MARKER," + (Get-Content -LiteralPath $marker | Select-Object -First 1))
+  Write-Output ("CYPRESS_EXIT," + $cy.ExitCode)
+  if ($cy.ExitCode -ne 0) { throw "Сценарий завершился с ошибкой, см. $log" }
+} finally {
+  if (Test-Path -LiteralPath $marker) { Remove-Item -LiteralPath $marker }
 }
-Write-Output ("MARK," + $Label)
-
-& powershell -NoProfile -ExecutionPolicy Bypass -File scripts/qa/load-window.ps1 `
-  -Label $Label -Seconds $Seconds -CsvPath $CsvPath `
-  -DevPort $DevPort -ExtraRootPids $cy.Id -BrowserNamePattern '^Cypress'
-
-$cy.WaitForExit()
-# в маркере, кроме фазы, фактический WebGL-рендерер Electron (cy.log в stdout не попадает)
-Write-Output ("MARKER," + (Get-Content $marker -ErrorAction SilentlyContinue | Select-Object -First 1))
-Remove-Item $marker -ErrorAction SilentlyContinue
-Write-Output ("CYPRESS_EXIT," + $cy.ExitCode)

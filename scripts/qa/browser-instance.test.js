@@ -14,6 +14,7 @@ const {
   parseDevToolsActivePort,
   isOwnedBy,
   resolveOwnedBrowser,
+  killRoots,
 } = require("./browser-instance.cjs");
 
 const LAUNCHER = "1111"; // PID лаунчера, который запустил замер
@@ -37,16 +38,6 @@ function deps(overrides = {}) {
     intervalMs: 1,
     ...overrides,
   };
-}
-
-/** План завершения, повторяющий finally скрипта: лаунчер всегда наш, корень — только подтверждённый. */
-async function killPlan(resolved) {
-  try {
-    const inst = await resolved;
-    return [LAUNCHER, inst.browserRoot].filter((p, i, a) => p && a.indexOf(p) === i);
-  } catch {
-    return [LAUNCHER];
-  }
 }
 
 describe("parseDevToolsActivePort", () => {
@@ -77,7 +68,7 @@ describe("resolveOwnedBrowser — нормальный запуск", () => {
     expect(readFile).toHaveBeenCalledWith(path.join(PROFILE, "DevToolsActivePort"));
     // владельца спрашивали только для нашего назначенного порта
     expect(portOwner).toHaveBeenCalledWith(OUR_PORT);
-    await expect(killPlan(Promise.resolve(inst))).resolves.toEqual([LAUNCHER, "2222"]);
+    expect(killRoots(LAUNCHER, inst)).toEqual([LAUNCHER, "2222"]);
   });
 
   test("владелец порта — сам лаунчер (headless без отсоединения)", async () => {
@@ -86,6 +77,7 @@ describe("resolveOwnedBrowser — нормальный запуск", () => {
       parentOf: () => "",
     }));
     expect(inst.browserRoot).toBe(LAUNCHER);
+    expect(killRoots(Number(LAUNCHER), inst)).toEqual([Number(LAUNCHER)]);
   });
 });
 
@@ -100,13 +92,13 @@ describe("resolveOwnedBrowser — чужой браузер на порту", ()
     expect(portOwner).toHaveBeenCalledWith(OUR_PORT);
     expect(portOwner).not.toHaveBeenCalledWith(OLD_FIXED_PORT);
     // «план завершения» не содержит чужого PID — taskkill/Browser.close до него не дойдут
-    await expect(killPlan(resolved)).resolves.toEqual([LAUNCHER]);
+    expect(killRoots(LAUNCHER, await resolved.catch(() => null))).toEqual([LAUNCHER]);
   });
 
   test("порт назначен, но слушателя нет — отказ без плана на чужой PID", async () => {
     const resolved = resolveOwnedBrowser(deps({ portOwner: () => "", parentOf: () => LAUNCHER }));
     await expect(resolved).rejects.toThrow(/не подтверждён/);
-    await expect(killPlan(resolved)).resolves.toEqual([LAUNCHER]);
+    expect(killRoots(LAUNCHER, await resolved.catch(() => null))).toEqual([LAUNCHER]);
   });
 });
 

@@ -91,11 +91,13 @@ node scripts/qa/load-cube-browser.mjs $env:TEMP\load.csv
 powershell -NoProfile -File scripts/qa/load-cube-electron.ps1 -Label S4-electron-idle   -Phase idle   -Seconds 12 -CsvPath $env:TEMP\load.csv
 powershell -NoProfile -File scripts/qa/load-cube-electron.ps1 -Label S4-electron-rotate -Phase rotate -Seconds 14 -CsvPath $env:TEMP\load.csv
 
-# 4. S5: полная no-DB сюита под сэмплером (свой dev server глушится,
-#    окно открывается после старта сервера; PID npm — корень дерева драйвера)
+# 4. S5. Остановите сервер разработки. В первом терминале запустите тесты.
+npm run test:e2e
+
+# Во втором терминале после запуска сервера начните замер, подставив PID npm.
+# Когда тесты завершатся, остановите замер во втором терминале сочетанием Ctrl+C.
 powershell -NoProfile -File scripts/qa/load-window.ps1 -Label S5-e2e-full -Seconds 300 `
   -CsvPath $env:TEMP\load.csv -DevPort 3000 -ExtraRootPids <PID npm> -BrowserNamePattern '^Cypress'
-npm run test:e2e   # окно замира свернуть Ctrl+C по завершении прогона
 
 # 5. сводка среднее/пик по меткам (markdown-таблица)
 powershell -NoProfile -File scripts/qa/load-stats.ps1 -CsvPath $env:TEMP\load.csv

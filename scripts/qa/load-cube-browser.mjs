@@ -27,7 +27,7 @@ import { join } from "node:path";
 
 // Хелпер разрешения экземпляра — CommonJS, чтобы его же проверял jest без ESM-конфига.
 const require = createRequire(import.meta.url);
-const { resolveOwnedBrowser } = require("./browser-instance.cjs");
+const { resolveOwnedBrowser, killRoots } = require("./browser-instance.cjs");
 
 const EDGE = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
 const CSV = process.argv[2];
@@ -284,10 +284,7 @@ async function main() {
       try { await Promise.race([page.cmd("Browser.close"), sleep(1500)]); } catch { /* браузер уже мёртв */ }
       try { page.ws.close(); } catch { /* сокет уже закрыт */ }
     }
-    const killRoots = inst && String(inst.browserRoot) !== String(edge.pid)
-      ? [edge.pid, inst.browserRoot]
-      : [edge.pid];
-    for (const pid of killRoots) {
+    for (const pid of killRoots(edge.pid, inst)) {
       spawnSync("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
     }
     // Временный профиль — наш, удаляем после зачистки дерева; Windows ещё

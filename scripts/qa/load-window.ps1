@@ -21,7 +21,7 @@ param(
   [string]$ExtraRootPids = '',
   [string]$BrowserNamePattern = '^$'
 )
-$ErrorActionPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'
 $BSLASH = [string][char]92
 # CSV форматируем по InvariantCulture: -f печатает числа по CurrentCulture,
 # и при русской локали (десятичный разделитель «,») 71.5 записалось бы как
@@ -54,8 +54,8 @@ function Get-PidTree([long[]]$roots, $byParent) {
   return $set
 }
 
-if (-not (Test-Path $CsvPath)) {
-  Add-Content -Path $CsvPath -Value 'time,label,cpuTotal,cpuDev,cpuBrowser,cpuDriver,cpuOtherNode,gpu3dTotal,gpu3dOurs'
+if (-not (Test-Path -LiteralPath $CsvPath)) {
+  Add-Content -LiteralPath $CsvPath -Value 'time,label,cpuTotal,cpuDev,cpuBrowser,cpuDriver,cpuOtherNode,gpu3dTotal,gpu3dOurs'
 }
 
 $gpuTotal = 0.0
@@ -158,7 +158,7 @@ for ($i = 0; $i -lt $Seconds; $i++) {
   }
 
   # Строка CSV — по InvariantCulture (см. $INV выше), label — без скобок.
-  Add-Content -Path $CsvPath -Value ([string]::Format($INV, `
+  Add-Content -LiteralPath $CsvPath -Value ([string]::Format($INV, `
     '{0},{1},{2},{3},{4},{5},{6},{7},{8}',
     $t0.ToString('yyyy-MM-dd HH:mm:ss', $INV), $Label,
     [math]::Round($cpuTotal, 1), [math]::Round($cpuDev, 1), [math]::Round($cpuBrowser, 1),
