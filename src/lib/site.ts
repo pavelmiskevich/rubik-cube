@@ -5,13 +5,17 @@ import type { Metadata } from "next";
   Отсюда же растут метаданные layout, robots.txt и sitemap.xml.
 
   SITE_URL — базовый адрес для абсолютных ссылок, которые требуют поисковики
-  (metadataBase, Sitemap, Open Graph). Своего домена у проекта пока нет, поэтому
-  в коде стоит заполнитель; на боевой сборке настоящий адрес передаётся через
-  NEXT_PUBLIC_SITE_URL без правок кода. Хвостовой слэш отрезается: сборщики
-  `${SITE_URL}/...` рассчитывают на адрес без него.
+  (metadataBase, Sitemap, Open Graph). Значением по умолчанию стоит боевой
+  домен https://rubik-cube.miskevich.ru (STATE.md, deploy.yml): robots.txt,
+  sitemap.xml и metadataBase предрендерятся на next build, и без переменной
+  сборки в прод должен уезжать рабочий адрес, а не заглушка. На сборке адрес
+  переопределяется NEXT_PUBLIC_SITE_URL (в Dockerfile — ARG builder-стадии);
+  пустое или состоящее из пробелов значение откатывается на дефолт, чтобы
+  new URL(SITE_URL) в layout не ронял сборку. Хвостовой слэш отрезается:
+  сборщики `${SITE_URL}/...` рассчитывают на адрес без него.
 */
 export const SITE_URL = (
-  process.env.NEXT_PUBLIC_SITE_URL ?? "https://rubik-platform.example"
+  process.env.NEXT_PUBLIC_SITE_URL?.trim() || "https://rubik-cube.miskevich.ru"
 ).replace(/\/+$/, "");
 
 /*
