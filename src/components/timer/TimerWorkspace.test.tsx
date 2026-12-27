@@ -93,12 +93,6 @@ describe("TimerWorkspace: скрамбл и урок на момент сохр�
     await user.click(screen.getByTestId("new-scramble"));
     expect(scramble()).toBe("скрамбл-2");
 
-    /*
-      Клик остаётся фокусом на кнопке, а пробел с #129 принадлежит кнопке.
-      Возвращаем фокус странице — так замер снова взводится клавишей.
-    */
-    act(() => (document.activeElement as HTMLElement | null)?.blur());
-
     await solve(user, 7_000);
 
     expect(saveSolveMock).toHaveBeenLastCalledWith(7000, "скрамбл-2", undefined);
@@ -112,6 +106,50 @@ describe("TimerWorkspace: скрамбл и урок на момент сохр�
 
     expect(generateScrambleMock).toHaveBeenCalledTimes(2);
     expect(saveSolveMock).not.toHaveBeenCalled();
+  });
+});
+
+/*
+  Мышь не должна оставлять фокус на «Новом скрамбле» (#129, пункт 2 комментария
+  владельца к #129): с фокусом на кнопке пробел принадлежит ей (forAnotherControl
+  в SmartTimer), и сценарий «клик по «Новый скрамбл» → старт пробелом» ломается —
+  клавиша не взводит замер, а генерирует следующий скрамбл. Тот же приём, что в
+  LastSolveActions: mousedown без фокуса. С клавиатуры (Tab) кнопка обязана
+  нажиматься пробелом как обычно.
+*/
+describe("TimerWorkspace: пробел после «Нового скрамбла» (#129)", () => {
+  it("клик мышью по «Новый скрамбл» → пробел взводит таймер, а не регенерирует", async () => {
+    const user = userEvent.setup();
+    render(<TimerWorkspace canSave />);
+
+    await user.click(screen.getByTestId("new-scramble"));
+    expect(scramble()).toBe("скрамбл-2");
+
+    await user.keyboard("[Space>]");
+
+    // Пробел достался странице: замер взведён, скрамбл не подменён.
+    expect(screen.getByTestId("timer").getAttribute("data-state")).toBe("READY");
+    expect(scramble()).toBe("скрамбл-2");
+
+    await user.keyboard("[/Space]");
+
+    // Отпускание — старт; «Новый скрамбл» в стороне.
+    expect(screen.getByTestId("timer").getAttribute("data-state")).toBe("RUNNING");
+    expect(scramble()).toBe("скрамбл-2");
+  });
+
+  it("Tab на «Новый скрамбл» → пробел меняет скрамбл, но не взводит таймер", async () => {
+    const user = userEvent.setup();
+    render(<TimerWorkspace canSave />);
+
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByTestId("new-scramble"));
+
+    await user.keyboard("[Space>][/Space]");
+
+    expect(scramble()).toBe("скрамбл-2");
+    expect(screen.getByTestId("timer").getAttribute("data-state")).toBe("IDLE");
+    expect(document.documentElement.dataset.focus).toBe("off");
   });
 });
 
