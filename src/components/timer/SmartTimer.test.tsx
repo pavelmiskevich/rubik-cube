@@ -457,7 +457,9 @@ describe("SmartTimer: READY не зависает (#222)", () => {
     render(<SmartTimer />);
 
     for (const modifier of [{ shiftKey: true }, { ctrlKey: true }, { altKey: true }, { metaKey: true }]) {
-      fireEvent.keyDown(window, { code: "Space", key: " ", ...modifier });
+      const event = new KeyboardEvent("keydown", { code: "Space", key: " ", cancelable: true, ...modifier });
+      fireEvent(window, event);
+      expect(event.defaultPrevented).toBe(false);
       expect(state()).toBe("IDLE");
       fireEvent.keyUp(window, { code: "Space", key: " ", ...modifier });
       expect(state()).toBe("IDLE");
