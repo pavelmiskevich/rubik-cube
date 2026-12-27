@@ -83,8 +83,11 @@ describe("Метаданные страниц", () => {
         cy.visit("/learn/notation");
         cy.get('meta[name="description"]')
           .should("have.attr", "content")
-          .then((content) => {
-            expect(content.replace(/\s+/g, " ").trim()).to.eq(summary);
+          .then((content: unknown) => {
+            // Cypress отдаёт здесь значение атрибута строкой, но TS-перегрузка
+            // "have.attr" всё ещё считает субъектом элемент (проверка типов
+            // спеков из #229 это вскрыла); сужение явно, поведение не меняется.
+            expect((content as string).replace(/\s+/g, " ").trim()).to.eq(summary);
           });
       });
   });
