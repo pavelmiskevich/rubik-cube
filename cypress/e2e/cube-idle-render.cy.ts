@@ -1,6 +1,7 @@
 /**
  * Покой 3D-куба (#131): без анимации и движения камеры сцена не должна
- * запрашивать кадры. Считаем настоящие вызовы отрисовки WebGL: оборачиваем
+ * запрашивать кадры, а во время поворота слоя — обязана рисовать каждый тик
+ * анимации. Считаем настоящие вызовы отрисовки WebGL: оборачиваем
  * drawArrays/drawElements обоих версий контекста до скриптов страницы и
  * сверяем счётник до и после окна тишины. На `frameloop="always"` здесь
  * около сотни вызовов в секунду; в требовании — ровно ноль.
@@ -28,65 +29,112 @@ function countDraws(win: DrawCountingWindow) {
   wrap(win.WebGL2RenderingContext?.prototype);
 }
 
-describe("3D-куб в покое", () => {
-  before(() => Cypress.on("window:before:load", countDraws));
-  after(() => Cypress.off("window:before:load", countDraws));
+/**
+ * Подмена только для теста про поворот: в скрытом окне Electron браузер
+ * троттлит requestAnimationFrame до ~1 Гц, и поворот за 320 мс схлопывается
+ * в один тик анимации — носители invalidate() почти не исполняются.
+ * Гоняем rAF таймером на 16 мс и снимаем prefers-reduced-motion (при
+ * «reduce» поворот мгновенный, тиков нет вовсе). Первый тест идёт без этого.
+ */
+let driveTurn = false;
 
-  const draws = (win: DrawCountingWindow) => win.__draws;
+function prepareWindow(win: DrawCountingWindow) {
+  countDraws(win);
+  if (!driveTurn) return;
+  win.requestAnimationFrame = ((cb: FrameRequestCallback) =>
+    win.setTimeout(() => cb(win.performance.now()), 16)) as typeof win.requestAnimationFrame;
+  win.cancelAnimationFrame = ((id: number) => win.clearTimeout(id)) as typeof win.cancelAnimationFrame;
+  const realMatchMedia = win.matchMedia.bind(win);
+  win.matchMedia = ((query: string) =>
+    query.includes("prefers-reduced-motion")
+      ? ({
+          matches: false,
+          media: query,
+          onchange: null,
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          addListener: () => {},
+          removeListener: () => {},
+          dispatchEvent: () => false,
+        } as unknown as MediaQueryList)
+      : realMatchMedia(query)) as typeof win.matchMedia;
+}
+
+describe("3D-куб в покое", () => {
+  before(() => Cypress.on("window:before:load", prepareWindow));
+  after(() => Cypress.off("window:before:load", prepareWindow));
+
+  const draws = (win: Cypress.AUTWindow) => (win as unknown as DrawCountingWindow).__draws;
 
   it("не рисует, пока ничего не происходит", () => {
     cy.visit("/trainer");
     cy.get("canvas").should("exist");
     // куб собрался и отрисован: сцена вообще выходила на холст
-    cy.window().should((win) => expect(draws(win as DrawCountingWindow)).to.be.greaterThan(50));
+    cy.window().should((win) => expect(draws(win)).to.be.greaterThan(50));
     // остаток монтирования (окружение, тень, дозорные кадры) пусть догорит
     cy.wait(2500);
 
     let before = 0;
     cy.window().then((win) => {
-      before = draws(win as DrawCountingWindow);
+      before = draws(win);
     });
     cy.wait(3000);
     cy.window().should((win) => {
-      expect(draws(win as DrawCountingWindow) - before).to.equal(0);
+      expect(draws(win) - before).to.equal(0);
     });
   });
 
   it("рисует, пока идёт поворот слоя", () => {
-    cy.visit("/trainer");
+    /*
+     * Поворот запускается НЕ жестом по холсту, а кнопкой «Шаг вперёд» урока
+     * `/learn/notation`: она гоняет тот же программный `rotateSlice`, каким
+     * жест крутит слой в тренажёре. Жест сюда не годился: луч из точного
+     * центра холста при камере [5, 5, 5] идёт по прямой x = y = z, мимо всех
+     * 54 стикеров, — отрисовки создавало вращение камеры, и тест оставался
+     * зелёным даже без invalidate() в rotateSlice. На уроке OrbitControls
+     * без дела (камеру никто не трогает, ручной жест по стикеру в режиме
+     * «Посмотреть» отключён), поэтому прирост счётчика — это тики анимации.
+     * Убрать invalidate() из тика rotateSlice — и за окно замера приходят
+     * лишь 2–3 кадра монтирования и завершения (~600 вызовов) вместо
+     * 15–20 кадров поворота (>3000): порог 1500 такой прогон ловит.
+     */
+    driveTurn = true;
+    cy.visit("/learn/notation");
+    driveTurn = false;
     cy.get("canvas").should("exist");
-    cy.window().should((win) => expect(draws(win as DrawCountingWindow)).to.be.greaterThan(50));
+    // куб собрался и отрисован: сцена вообще выходила на холст
+    cy.window().should((win) => expect(draws(win)).to.be.greaterThan(50));
+    // остаток монтирования и INSTANT-расстановка старта пусть догорят
     cy.wait(2500);
+    // покой до поворота: иначе кадры расстановки исказили бы прирост
+    let settled = 0;
+    cy.window().then((win) => {
+      settled = draws(win);
+    });
+    cy.wait(1500);
+    cy.window().should((win) => {
+      expect(draws(win)).to.equal(settled);
+    });
 
     let before = 0;
     cy.window().then((win) => {
-      before = draws(win as DrawCountingWindow);
-      const canvas = win.document.querySelector("canvas")!;
-      const box = canvas.getBoundingClientRect();
-      const fire = (type: string, x: number, y: number) =>
-        canvas.dispatchEvent(
-          new win.PointerEvent(type, {
-            pointerId: 1,
-            pointerType: "mouse",
-            isPrimary: true,
-            bubbles: true,
-            clientX: x,
-            clientY: y,
-            buttons: type === "pointerup" ? 0 : 1,
-          })
-        );
-      // жест по центральному стикеру: вниз-вправо — слой доигрывается
-      const cx = box.x + box.width / 2;
-      const cy0 = box.y + box.height / 2;
-      fire("pointerdown", cx, cy0);
-      for (let i = 1; i <= 8; i++) {
-        fire("pointermove", cx + i * 11, cy0 + i * 10);
-      }
-      fire("pointerup", cx + 90, cy0 + 80);
+      before = draws(win);
     });
-    cy.wait(1200); // длительность поворота 300 мс + запас на кадры
+    cy.contains("button", "Шаг вперёд").click();
+    // ход действительно сыграл: счётчик ходов сдвинулся
+    cy.contains("Ход 1 из 1");
+    cy.wait(700); // длительность поворота 320 мс + запас на кадры
     cy.window().should((win) => {
-      expect(draws(win as DrawCountingWindow) - before).to.be.greaterThan(10);
+      expect(draws(win) - before).to.be.greaterThan(1500);
+    });
+    // анимация доиграна — покой вернулся сам, кадров никто не просит
+    let after = 0;
+    cy.window().then((win) => {
+      after = draws(win);
+    });
+    cy.wait(1500);
+    cy.window().should((win) => {
+      expect(draws(win)).to.equal(after);
     });
   });
 });
