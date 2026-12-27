@@ -357,7 +357,7 @@ describe("вошедший: повтор и запись завершения п
   повтором ушедший шаг («Сохранить ещё раз» шлёт [2, 2] при открытом шаге 1),
   а успех оставляет в аккаунте ушедший шаг, хотя открыт прежний.
 */
-describe("вошедший: возврат на сохранённый шаг до ответа сервера (#181)", () => {
+describe("вошедший: возврат на сохранённый шаг (#181)", () => {
   /** Аккаунт с шагом 1: человек открыл шаг 2 и вернулся на шаг 1 до ответа. */
   async function leaveStepTwoPending(user: UserEvent, server: ReturnType<typeof deferredServer>) {
     mockSave.mockImplementation(server.impl);
@@ -375,17 +375,43 @@ describe("вошедший: возврат на сохранённый шаг д
     expect(mockSave).toHaveBeenCalledTimes(1);
   }
 
-  it("отказ ушедшей записи: повтор сохраняет открытый шаг 1, а не ушедший 2", async () => {
+  it("явный отказ после возврата на сохранённый шаг не требует повтора", async () => {
+    const server = deferredServer();
+    await leaveStepTwoPending(userEvent.setup(), server);
+
+    await server.respond(0, { success: false, error: "Не удалось сохранить прогресс" });
+    expect(saveFailedNote()).toBeNull();
+    expect(mockSave).toHaveBeenCalledTimes(1);
+  });
+
+  it("возврат на сохранённый шаг после отказа убирает сообщение", async () => {
+    const server = deferredServer();
+    mockSave.mockImplementation(server.impl);
+    const user = userEvent.setup();
+    render(<LessonPlayer lesson={NOTATION} signedIn initialProgress={{ stepIndex: 1, completed: false }} />);
+    await settle();
+
+    await user.click(screen.getByRole("button", { name: /^3\. / }));
+    await server.respond(0, { success: false, error: "Не удалось сохранить прогресс" });
+    expect(saveFailedNote()).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: /^2\. / }));
+    expect(saveFailedNote()).toBeNull();
+    expect(mockSave).toHaveBeenCalledTimes(1);
+  });
+
+  it("при потере ответа повтор сохраняет открытый шаг", async () => {
     const server = deferredServer();
     const user = userEvent.setup();
     await leaveStepTwoPending(user, server);
 
-    await server.respond(0, { success: false, error: "Не удалось сохранить прогресс" });
+    await server.respond(0, Promise.reject(new Error("Сеть недоступна")));
     expect(saveFailedNote()).toBeTruthy();
-
     await user.click(retryButton());
     expect(mockSave).toHaveBeenCalledTimes(2);
     expect(mockSave).toHaveBeenLastCalledWith(NOTATION.slug, 1, false);
+    await server.respond(1, { success: true });
+    expect(saveFailedNote()).toBeNull();
   });
 
   it("успех ушедшей записи: текущий шаг уходит следом, повтор отвечает шагу 1", async () => {

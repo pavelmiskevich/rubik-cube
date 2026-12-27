@@ -166,6 +166,16 @@ export function useLessonProgress({
       failedEntryRef.current = null;
       setSaving(true);
       const seq = ++seqRef.current;
+      const handleFailure = (outcome: "refused" | "unknown") => {
+        const selected = selectionRef.current ?? entry;
+        // После явного отказа сохранённый ранее шаг по-прежнему актуален.
+        // При потере ответа сервер мог записать другой шаг, поэтому оставляем повтор.
+        const retry = outcome === "unknown"
+          ? selected
+          : nextProgress(lastRef.current ?? undefined, selected.stepIndex, selected.completed);
+        failedEntryRef.current = retry;
+        setSaveFailed(retry !== null);
+      };
       saveLessonProgress(slug, entry.stepIndex, entry.completed)
         .then((result) => {
           if (seq !== seqRef.current) return;
@@ -186,18 +196,14 @@ export function useLessonProgress({
             }
           } else {
             console.warn("saveLessonProgress:", result.error);
-            // Повтор отвечает открытому сейчас шагу: запись шага, с которого
-            // человек ушёл, повтором ушла бы в аккаунт вместо текущего (#181).
-            failedEntryRef.current = selectionRef.current ?? entry;
-            setSaveFailed(true);
+            handleFailure("refused");
           }
         })
         .catch((error: unknown) => {
           if (seq !== seqRef.current) return;
           setSaving(false);
           console.warn("saveLessonProgress failed", error);
-          failedEntryRef.current = selectionRef.current ?? entry;
-          setSaveFailed(true);
+          handleFailure("unknown");
         });
     },
     [slug]
