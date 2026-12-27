@@ -9,15 +9,17 @@
   можно было подменить: import.meta.url в jest не работает.
 */
 
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { CubeState, SOLVED_CUBE } from "@/lib/cube/state";
 import { applyNotation } from "@/lib/cube/moves";
 import { ShortSolveResponse } from "./shortSolution";
+import { createShortSolverWorker } from "./shortSolverWorker";
 import { useShortSolution } from "./useShortSolution";
 
 class FakeWorker {
   onmessage: ((event: MessageEvent<ShortSolveResponse>) => void) | null = null;
   onerror: ((event: unknown) => void) | null = null;
+  onmessageerror: ((event: unknown) => void) | null = null;
   readonly posted: unknown[] = [];
   killed = false;
 
@@ -33,11 +35,11 @@ class FakeWorker {
 const workers: FakeWorker[] = [];
 
 jest.mock("./shortSolverWorker", () => ({
-  createShortSolverWorker: () => {
+  createShortSolverWorker: jest.fn(() => {
     const worker = new FakeWorker();
     workers.push(worker);
     return worker as unknown as Worker;
-  },
+  }),
 }));
 
 const state1: CubeState = SOLVED_CUBE;
@@ -83,7 +85,25 @@ test("поток умер: ждущий запрос получает отказ
   unmount();
 });
 
-test("поток умер — новая позиция спрашивается у свежего воркера, а не зависает (#138)", () => {
+test("после отказа при создании потока следующая позиция решается (#138)", async () => {
+  jest.mocked(createShortSolverWorker).mockImplementationOnce(() => {
+    throw new DOMException("Создание потока запрещено", "SecurityError");
+  });
+  const { result, rerender } = renderHook(
+    (state: CubeState) => useShortSolution(state, true),
+    { initialProps: state1 }
+  );
+
+  await waitFor(() => expect(result.current).toEqual({ kind: "failed" }));
+  expect(workers).toHaveLength(0);
+
+  rerender(state2);
+  expect(workers[0].posted).toEqual([{ id: 1, state: state2 }]);
+  act(() => workers[0].onmessage?.({ data: movesResponse(1, "U R") } as MessageEvent<ShortSolveResponse>));
+  expect(result.current).toEqual({ kind: "moves", moves: "U R", count: 2 });
+});
+
+test.each(["onerror", "onmessageerror"] as const)("после %s новую позицию решает свежий поток (#138)", (event) => {
   const { result, rerender, unmount } = renderHook(
     ({ state }) => useShortSolution(state, true),
     { initialProps: { state: state1 as CubeState | null } }
@@ -91,8 +111,9 @@ test("поток умер — новая позиция спрашивается
 
   expect(workers).toHaveLength(1);
 
-  act(() => workers[0].onerror?.({}));
+  act(() => workers[0][event]?.({}));
   expect(result.current).toEqual({ kind: "failed" });
+  expect(workers[0].killed).toBe(true);
 
   rerender({ state: state2 });
 
