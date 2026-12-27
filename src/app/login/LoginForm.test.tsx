@@ -16,7 +16,7 @@
 */
 
 import { Component, type ReactNode } from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 /*
@@ -120,5 +120,33 @@ describe("LoginForm: действие входа не ответило (#137)", 
     } finally {
       logged.mockRestore();
     }
+  });
+});
+
+describe("LoginForm: поля после сбоя (#204)", () => {
+  beforeEach(() => loginUser.mockReset());
+
+  it("сбой — почту сохраняем, пароль просим ввести заново, повтор проходит", async () => {
+    // Сетевой сбой: действие отклонено, форма остаётся открытой с сообщением.
+    loginUser.mockRejectedValue(new TypeError("Failed to fetch"));
+    const { container } = render(<LoginForm google={false} />);
+    await fillAndSubmit();
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(NETWORK_ERROR));
+
+    // Завершённое действие формы React по штату зовёт form.reset(): неуправляемые
+    // поля стираются. Почта — управляемая, остаётся; пароль — нет, и о его
+    // повторном вводе говорим прямо.
+    const email = screen.getByLabelText("Электронная почта") as HTMLInputElement;
+    const password = screen.getByLabelText("Пароль") as HTMLInputElement;
+    expect(email.value).toBe("a@b.by");
+    expect(password.value).toBe("");
+    expect(screen.getByText(/пароль.*заново/i)).toBeTruthy();
+
+    // Повтор не должен упираться в пустую почту: вводим только пароль заново —
+    // change вместо type, чтобы reset не разъезжался с трекингом значений в jsdom.
+    fireEvent.change(password, { target: { value: "secret123" } });
+    await userEvent.click(screen.getByRole("button", { name: "Войти" }));
+    await waitFor(() => expect(loginUser).toHaveBeenCalledTimes(2));
+    expect(container).toBeTruthy();
   });
 });

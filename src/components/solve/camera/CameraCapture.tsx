@@ -56,6 +56,7 @@ export default function CameraCapture({
   const current = chosen ?? nextFace(taken);
   const shooting = status === "starting" || status === "live";
   const takenCount = CAPTURE_ORDER.filter((face) => taken[face]).length;
+  const complete = takenCount === CAPTURE_ORDER.length;
 
   const accept = (face: Sticker, samples: FaceSamples) => {
     const next = { ...taken, [face]: samples };
@@ -120,6 +121,9 @@ export default function CameraCapture({
 
   const cancel = () => {
     stop();
+    // Пересъёмка отменена — грань забыта: продолжаем с следующей неснятой,
+    // а не стоим запертыми на той, перед которой человек передумал (#224).
+    setChosen(null);
     setPending(null);
     setNotice(null);
   };
@@ -161,8 +165,8 @@ export default function CameraCapture({
             </p>
             {privacy}
             <div className="flex flex-wrap gap-2">
-              <Button onClick={() => begin()}>
-                {takenCount > 0 ? "Доснять грани" : "Включить камеру"}
+              <Button onClick={() => begin(complete)}>
+                {complete ? "Снять заново" : takenCount > 0 ? "Доснять грани" : "Включить камеру"}
               </Button>
               <Button variant="ghost" onClick={toManual}>
                 Ввести вручную

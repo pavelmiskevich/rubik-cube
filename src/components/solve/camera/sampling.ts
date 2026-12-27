@@ -62,6 +62,10 @@ const middle = (values: number[]): number => {
  * пара случайных пикселей её не сдвигает, в отличие от среднего.
  */
 export function robustColour(pixels: readonly Rgb[]): Rgb {
+  // Пустому пятну нечего медианить: чёрный, чтобы такой кадр поймал isTooDark,
+  // а не распознавание ценой undefined-каналов (#224).
+  if (pixels.length === 0) return [0, 0, 0];
+
   const blown = pixels.filter((rgb) => Math.min(rgb[0], rgb[1], rgb[2]) >= BLOWN);
   const kept =
     blown.length * 2 > pixels.length
