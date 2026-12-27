@@ -15,6 +15,12 @@
 
   Жесты тест вызывает сам на свойствах подменённого куба — их доска ему же и
   передала.
+
+  journal.slow включает настоящий ход времени: rotateSlice идёт duration
+  (по умолчанию 300 мс, как DEFAULT_DURATION в кубе) и разрешается таймером —
+  так в тестах видно гонки, которые на мгновенной подмене не воспроизводятся:
+  между четвертями пол-оборота успевает вклиниться другой ход, а «Отменить
+  ход» просыпается раньше, чем R2 доиграет.
 */
 
 import { forwardRef, useEffect, useRef, useImperativeHandle } from "react";
@@ -34,7 +40,9 @@ const journal: {
   props: CubeProps | null;
   /** false — куб приходит, но сцены нет (ref не пристёгнут): как до загрузки WebGL. */
   attach: boolean;
-} = { turns: [], mounts: 0, props: null, attach: true };
+  /** true — rotateSlice идёт duration таймером: ход занимает время, как в кубе. */
+  slow: boolean;
+} = { turns: [], mounts: 0, props: null, attach: true, slow: false };
 
 jest.mock("@/components/cube/RubiksCube", () => ({
   __esModule: true,
@@ -48,11 +56,22 @@ jest.mock("@/components/cube/RubiksCube", () => ({
 
     // attach=false — ref не пристёгнут: сцена ещё не собрана, куб молчит.
     useImperativeHandle(journal.attach ? ref : null, () => ({
-      rotateSlice: async (axis: "x" | "y" | "z", index: number, direction: number) => {
+      rotateSlice: (axis: "x" | "y" | "z", index: number, direction: number, duration = 300) => {
         journal.turns.push(`${axis}${index}${direction > 0 ? "+" : "-"}`);
+        if (journal.slow) {
+          // Тот же порядок, что в кубе: конец поворота — затем разрешение.
+          return new Promise<boolean>((resolve) =>
+            setTimeout(() => {
+              propsRef.current.onRotateEnd?.();
+              resolve(true);
+            }, duration)
+          );
+        }
         // Конец поворота — затем разрешение промиса, порядком как в кубе.
-        await Promise.resolve();
-        propsRef.current.onRotateEnd?.();
+        return Promise.resolve().then(() => {
+          propsRef.current.onRotateEnd?.();
+          return true;
+        });
       },
     }));
 
@@ -98,6 +117,12 @@ beforeEach(() => {
   journal.mounts = 0;
   journal.props = null;
   journal.attach = true;
+  journal.slow = false;
+});
+
+// Гонки живут на фейковых таймерах; возвращаем настоящие после каждого теста.
+afterEach(() => {
+  jest.useRealTimers();
 });
 
 /** Дать доиграть поворотам и проверке после них — она стоит таймером. */
@@ -127,6 +152,24 @@ const statusLine = () => screen.getByRole("status");
 // jest-dom в проекте нет — состояние кнопки читаем напрямую из DOM.
 const undoButton = () =>
   screen.getByRole("button", { name: "Отменить ход" }) as HTMLButtonElement;
+
+// Кнопка хода по часовой для грани — та же подпись aria, что у доски.
+const FACES_RU: Record<string, string> = {
+  U: "верхнюю",
+  D: "нижнюю",
+  L: "левую",
+  R: "правую",
+  F: "переднюю",
+  B: "заднюю",
+};
+const faceButton = (face: string) =>
+  screen.getByRole("button", {
+    name: `Повернуть ${FACES_RU[face]} грань по часовой стрелке (${face})`,
+  });
+const halfFaceButton = (face: string) =>
+  screen.getByRole("button", {
+    name: `Повернуть ${FACES_RU[face]} грань на пол-оборота (${face}2)`,
+  });
 
 describe("TrainerBoard: повороты граней кнопками", () => {
   it("восемнадцать кнопок в группе — все ходы нотации, включая пол-оборота", () => {
@@ -356,4 +399,237 @@ describe("TrainerBoard: куб ещё не собран", () => {
   // Пауза между сбросом и готовностью новой сцены в jsdom не видна: подмена
   // пристёгивается в том же коммите. Её закрывает e2e — после «Сбросить» там
   // ждут, когда повороты снова станут доступными.
+});
+
+/*
+  Гонки из ревью PR #268. Живут на фейковых таймерах и медленной подмене куба:
+  очередь SliceQueue в подмене не поднять (нет WebGL), но порядок вызовов
+  rotateSlice — тот же, и именно он выдаёт рассинхрон: journal.turns — что
+  физически крутится, movesLine — что записала модель.
+*/
+describe("TrainerBoard: гонки ходов (ревью #268)", () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+    journal.slow = true;
+  });
+
+  it("быстрые R2 и U: строка ходов повторяет фактический порядок поворотов куба", async () => {
+    render(<TrainerBoard />);
+
+    // R2 и U — в одном тике, вторая четверть R2 ещё не в очереди.
+    act(() => {
+      halfFaceButton("R").click();
+      faceButton("U").click();
+    });
+    // Доигрываем с запасом: на подмене четверти идут параллельно, в настоящем
+    // кубе их сериализует SliceQueue — важен порядок постановки в очередь.
+    await act(async () => {
+      jest.advanceTimersByTime(1500);
+    });
+
+    // Физически куб крутит R, R, U — R2 не расслоился чужой гранью.
+    expect(journal.turns).toEqual(["x1-", "x1-", "y1-"]);
+    // Модель записывает те же ходы в том же порядке и без desynced.
+    expect(movesLine().textContent).toBe("R2 U");
+    expect(statusLine().textContent).not.toContain("средним слоем");
+  });
+
+  it("сброс посреди R2: новый куб не крутится сам и не переходит в desynced", async () => {
+    render(<TrainerBoard />);
+
+    act(() => {
+      halfFaceButton("R").click();
+    });
+    act(() => {
+      jest.advanceTimersByTime(100); // первая четверть R2 в полёте
+    });
+    const mountsBefore = journal.mounts;
+
+    act(() => {
+      screen.getByRole("button", { name: "Сбросить" }).click();
+    });
+    expect(journal.mounts).toBe(mountsBefore + 1);
+    journal.turns.length = 0; // с этого момента — только повороты нового куба
+
+    await act(async () => {
+      jest.advanceTimersByTime(2000);
+    });
+
+    // Снятое продолжение R2 не крутит новый куб…
+    expect(journal.turns).toEqual([]);
+    // …и свежий куб не считается разошедшимся (own-quarter без живого куба).
+    expect(statusLine().textContent).toBe("");
+    expect(movesLine().textContent).toBe("");
+  });
+
+  it("сброс посреди скрамбла: старый скрамбл не сбрасывает busy нового", async () => {
+    render(<TrainerBoard />);
+    const scrambleButton = () =>
+      screen.getByRole("button", { name: "Перемешать" }) as HTMLButtonElement;
+
+    act(() => {
+      scrambleButton().click(); // скрамбл №1: пауза GESTURE_SETTLE_MS
+    });
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
+
+    act(() => {
+      screen.getByRole("button", { name: "Сбросить" }).click(); // busy=false, новое поколение
+    });
+    act(() => {
+      scrambleButton().click(); // скрамбл №2: busy=true
+    });
+
+    // Колбэк скрамбла №1 просыпается раньше №2 (его пауза началась на 100 мс
+    // раньше) и не имеет права гасить busy операции №2: пока №2 идёт, кнопка
+    // «Перемешать» остаётся недоступной.
+    await act(async () => {
+      jest.advanceTimersByTime(350);
+    });
+    expect(scrambleButton().disabled).toBe(true);
+    // Снятый скрамбл №1 при этом ничего не записал.
+    expect(movesLine().textContent).toBe("");
+  });
+
+  it("undo не догоняет незавершённый R2: ходы блокируются на отмену, очередь дожидается", async () => {
+    render(<TrainerBoard />);
+
+    // У — записан.
+    act(() => {
+      faceButton("U").click();
+    });
+    await act(async () => {
+      jest.advanceTimersByTime(400);
+    });
+    expect(movesLine().textContent).toBe("U");
+
+    // R2 — в полёте (2×300 мс); сразу «Отменить ход».
+    act(() => {
+      halfFaceButton("R").click();
+    });
+    act(() => {
+      undoButton().click();
+    });
+
+    // Пока идёт операция отмены, кнопки граней недоступны — иначе ход вклинится
+    // между снятым и обратным поворотом.
+    const group = screen.getByRole("group", { name: "Повороты граней" });
+    for (const button of within(group).getAllByRole("button") as HTMLButtonElement[]) {
+      expect(button.disabled).toBe(true);
+    }
+
+    // R2 (400→1000 мс) доигрывает, отмена ждёт очередь, а не фиксированные 450.
+    await act(async () => {
+      jest.advanceTimersByTime(1200);
+    });
+
+    // Отменён именно R2: куб физически U, R, R, R′ — модель в тех же «U».
+    expect(journal.turns).toEqual(["y1-", "x1-", "x1-", "x1+"]);
+    expect(movesLine().textContent).toBe("U");
+    expect(statusLine().textContent).not.toContain("средним слоем");
+  });
+});
+
+/*
+  Горячие клавиши ходов (#132): U/D/L/R/F/B, Shift — против часовой. Пробел и
+  клавиши прокрутки не перехватываются; Ctrl/Meta/Alt, автоповтор, поля ввода и
+  кнопки — не ход.
+*/
+describe("TrainerBoard: горячие клавиши ходов", () => {
+  const press = (init: KeyboardEventInit, target: EventTarget = window) => {
+    const event = new KeyboardEvent("keydown", { bubbles: true, ...init });
+    act(() => {
+      target.dispatchEvent(event);
+    });
+    return event;
+  };
+
+  it("R без модификаторов — по часовой, Shift+R — против; обе записываются в ходы", async () => {
+    render(<TrainerBoard />);
+
+    press({ code: "KeyR", key: "r" });
+    await settle();
+    expect(journal.turns).toEqual(["x1-"]);
+    expect(movesLine().textContent).toBe("R");
+
+    press({ code: "KeyR", key: "R", shiftKey: true });
+    await settle();
+    expect(journal.turns).toEqual(["x1-", "x1+"]);
+    expect(movesLine().textContent).toBe("R R'");
+  });
+
+  it("модификаторы Ctrl/Meta/Alt и автоповтор — не ходы", async () => {
+    render(<TrainerBoard />);
+
+    press({ code: "KeyR", key: "r", ctrlKey: true });
+    press({ code: "KeyR", key: "r", metaKey: true });
+    press({ code: "KeyR", key: "r", altKey: true });
+    press({ code: "KeyR", key: "r", repeat: true });
+    await settle();
+    expect(journal.turns).toEqual([]);
+    expect(movesLine().textContent).toBe("");
+  });
+
+  it("в поле ввода и на кнопке — не ходы", async () => {
+    render(<TrainerBoard />);
+
+    const input = document.createElement("input");
+    document.body.appendChild(input);
+    press({ code: "KeyR", key: "r" }, input);
+    input.remove();
+
+    // Кнопка в фокусе: буква на ней — не ход (Enter/Space — её родные клавиши).
+    const button = faceButton("R");
+    button.focus();
+    press({ code: "KeyR", key: "r" }, button);
+
+    await settle();
+    expect(journal.turns).toEqual([]);
+  });
+
+  it("пробел и клавиши прокрутки не перехватываются", async () => {
+    render(<TrainerBoard />);
+
+    for (const init of [
+      { code: "Space", key: " " },
+      { code: "ArrowUp", key: "ArrowUp" },
+      { code: "ArrowDown", key: "ArrowDown" },
+      { code: "PageUp", key: "PageUp" },
+      { code: "PageDown", key: "PageDown" },
+      { code: "Home", key: "Home" },
+      { code: "End", key: "End" },
+    ]) {
+      const event = press(init);
+      expect(event.defaultPrevented).toBe(false);
+    }
+    await settle();
+    expect(journal.turns).toEqual([]);
+  });
+
+  it("на busy ход с клавиатуры не выполняется", async () => {
+    render(<TrainerBoard />);
+
+    act(() => {
+      screen.getByRole("button", { name: "Перемешать" }).click(); // busy с первой же секунды
+    });
+    press({ code: "KeyR", key: "r" });
+    expect(journal.turns).toEqual([]); // пауза скрамбла ещё не истекла — куб не дёрнулся
+  });
+
+  it("до готовности куба ход с клавиатуры не выполняется", async () => {
+    journal.attach = false;
+    render(<TrainerBoard />);
+
+    press({ code: "KeyR", key: "r" });
+    await settle();
+    expect(journal.turns).toEqual([]);
+  });
+
+  it("на странице есть подсказка про клавиши", () => {
+    render(<TrainerBoard />);
+    const hint = screen.getByTestId("trainer-hotkeys");
+    expect(hint.textContent).toContain("U");
+    expect(hint.textContent).toContain("Shift");
+  });
 });
