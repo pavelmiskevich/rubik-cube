@@ -381,3 +381,107 @@ describe("TimerWorkspace: потерянная между замерами сб�
     expect(older.textContent).not.toContain("не записана");
   });
 });
+
+/*
+  #222: остановка тапом вне контейнера не должна нажимать кнопки, которые
+  раскрываются в момент остановки. Пока палец ещё на экране, STOPPED уже
+  снял data-focus — [data-chrome] снова кликабельны, и браузер на отпускании
+  синтезирует click в точку тапа. Кнопка под пальцем срабатывать не должна.
+*/
+describe("TimerWorkspace: тап-остановка не рождает клик (#222)", () => {
+  it("pointerdown в окне останавливает замер, а следующий click по «Новый скрамбл» не меняет скрамбл", () => {
+    render(<TimerWorkspace canSave />);
+    const timer = screen.getByTestId("timer");
+
+    fireEvent.pointerDown(timer);
+    fireEvent.pointerUp(timer);
+    expect(timer.getAttribute("data-state")).toBe("RUNNING");
+    expect(scramble()).toBe("скрамбл-1");
+
+    const newScramble = screen.getByTestId("new-scramble");
+    expect(newScramble.closest("[data-chrome]")).not.toBeNull();
+
+    now += 5_000;
+    fireEvent.pointerDown(document.body);
+    expect(timer.getAttribute("data-state")).toBe("STOPPED");
+    // Остановка замера сама выдала следующий скрамбл.
+    expect(scramble()).toBe("скрамбл-2");
+    const issued = generateScrambleMock.mock.calls.length;
+
+    // Синтезированный клик от того же тапа не должен дойти до кнопки;
+    // браузер синтезирует клик тапа с detail > 0.
+    fireEvent.click(newScramble, { detail: 1 });
+
+    expect(timer.getAttribute("data-state")).toBe("STOPPED");
+    expect(generateScrambleMock).toHaveBeenCalledTimes(issued);
+    expect(scramble()).toBe("скрамбл-2");
+  });
+
+  function pointer(type: "pointerdown" | "pointercancel", pointerId: number) {
+    // При отсутствии PointerEvent среда тестов теряет pointerId из параметров события.
+    fireEvent(document.body, Object.assign(new Event(type, { bubbles: true, cancelable: true }), { pointerId }));
+  }
+
+  it("после pointercancel независимый click() кнопки срабатывает (#222)", async () => {
+    // Воспроизведение владельца: тап отменён — синтезированного клика не
+    // будет, перехватчик обязан сняться, а не глушить чужие кнопки до таймаута.
+    render(<TimerWorkspace canSave />);
+    const timer = screen.getByTestId("timer");
+
+    fireEvent.keyDown(window, { code: "Space", key: " " });
+    fireEvent.keyUp(window, { code: "Space", key: " " });
+    expect(timer.getAttribute("data-state")).toBe("RUNNING");
+
+    now += 5_000;
+    pointer("pointerdown", 17);
+    expect(timer.getAttribute("data-state")).toBe("STOPPED");
+    await act(async () => {});
+
+    pointer("pointercancel", 17);
+    act(() => screen.getByTestId("new-scramble").click());
+
+    expect(scramble()).toBe("скрамбл-3");
+  });
+
+  it("клик с detail === 0 проходит сквозь живой перехватчик (#222)", async () => {
+    // Клавиатурная активация даёт click с detail === 0: это не синтезированный
+    // клик тапа, перехватчик не имеет права её глушить.
+    render(<TimerWorkspace canSave />);
+    const timer = screen.getByTestId("timer");
+
+    fireEvent.pointerDown(timer);
+    fireEvent.pointerUp(timer);
+    expect(timer.getAttribute("data-state")).toBe("RUNNING");
+
+    now += 5_000;
+    pointer("pointerdown", 17);
+    expect(timer.getAttribute("data-state")).toBe("STOPPED");
+    await act(async () => {});
+
+    act(() => screen.getByTestId("new-scramble").click());
+
+    expect(scramble()).toBe("скрамбл-3");
+  });
+
+  it.each([
+    { cancelled: 17, expected: "скрамбл-3" },
+    { cancelled: 23, expected: "скрамбл-2" },
+  ])("при остановке указателем 17 и отмене $cancelled остаётся $expected (#222)", async ({ cancelled, expected }) => {
+    render(<TimerWorkspace canSave />);
+    const timer = screen.getByTestId("timer");
+
+    fireEvent.pointerDown(timer);
+    fireEvent.pointerUp(timer);
+    expect(timer.getAttribute("data-state")).toBe("RUNNING");
+
+    now += 5_000;
+    pointer("pointerdown", 17);
+    expect(timer.getAttribute("data-state")).toBe("STOPPED");
+    await act(async () => {});
+
+    pointer("pointercancel", cancelled);
+    fireEvent.click(screen.getByTestId("new-scramble"), { detail: 1 });
+
+    expect(scramble()).toBe(expected);
+  });
+});

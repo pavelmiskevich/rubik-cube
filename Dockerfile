@@ -29,10 +29,14 @@ ENV NEXT_TELEMETRY_DISABLED=1
 RUN addgroup --system --gid 1001 nodejs
 RUN adduser --system --uid 1001 nextjs
 
-# Set correct permissions
+# Code and static stay root:root (COPY default): with read_only the runtime
+# user nextjs must not be able to rewrite server.js, node_modules or static.
 COPY --from=builder /app/public ./public
-COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
-COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+COPY --from=builder /app/.next/standalone ./
+COPY --from=builder /app/.next/static ./.next/static
+# The only thing nextjs writes at runtime is the Next cache (image optimizer):
+# create it owned by nextjs before switching away from root.
+RUN mkdir -p .next/cache && chown nextjs:nodejs .next/cache
 
 USER nextjs
 
