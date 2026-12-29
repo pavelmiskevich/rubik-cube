@@ -58,6 +58,7 @@ function authorize(credentials: Record<string, unknown> | undefined) {
 const HASH = "$2b$12$hash-of-the-real-password-for-tests-only-000000000000";
 
 const storedUser = {
+  sessionVersion: 3,
   id: "user-1",
   name: "Иван",
   email: "ivan@example.com",
@@ -163,6 +164,7 @@ describe("authorize: верный пароль", () => {
 
     expect(compare).toHaveBeenCalledWith("secret1", HASH);
     expect(result).toEqual({
+      sessionVersion: 3,
       id: "user-1",
       name: "Иван",
       email: "ivan@example.com",
@@ -391,11 +393,17 @@ describe("authorize: волна параллельных попыток (#214)",
 });
 
 describe("колбэки сессии", () => {
-  it("jwt кладёт id пользователя в sub при входе и не трогает токен потом", async () => {
+  it("при входе фиксирует версию, при чтении отвергает отозванную сессию и удалённый аккаунт", async () => {
     const jwt = captured!.callbacks!.jwt! as unknown as (args: object) => Promise<object>;
 
-    await expect(jwt({ token: {}, user: { id: "user-1" } })).resolves.toEqual({ sub: "user-1" });
-    await expect(jwt({ token: { sub: "user-1" } })).resolves.toEqual({ sub: "user-1" });
+    const token = await jwt({ token: {}, user: storedUser });
+    expect(token).toEqual({ sub: storedUser.id, sessionVersion: 3, signedInAt: expect.any(Number) });
+    findUnique.mockResolvedValueOnce(storedUser).mockResolvedValueOnce({ sessionVersion: 4 })
+      .mockResolvedValueOnce(null).mockResolvedValueOnce({ sessionVersion: 0 });
+    await expect(jwt({ token })).resolves.toEqual(token);
+    await expect(jwt({ token, trigger: "update", session: { sessionVersion: 4 } })).resolves.toBeNull();
+    await expect(jwt({ token })).resolves.toBeNull();
+    await expect(jwt({ token: { sub: storedUser.id } })).resolves.toEqual({ sub: storedUser.id });
   });
 
   it("session отдаёт id из токена в session.user.id", async () => {

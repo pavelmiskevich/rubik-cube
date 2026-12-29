@@ -17,6 +17,17 @@ import {
 // Dummy hash for constant-time comparison when user is not found (cost=12)
 const DUMMY_HASH = "$2b$12$aY4dNGXWaW7uw3o95lhgXO2qUtU.11Z60yJjotDdFqiHDjCKMth9y";
 
+declare module "next-auth" {
+  interface User {
+    sessionVersion?: number;
+  }
+
+  interface Session {
+    sessionVersion?: number;
+    signedInAt?: number;
+  }
+}
+
 /** Отказ по лимиту: код доходит до формы и до адреса перенаправления. */
 class TooManyAttempts extends CredentialsSignin {
   code = LOGIN_RATE_LIMITED;
@@ -25,6 +36,7 @@ class TooManyAttempts extends CredentialsSignin {
 export const { handlers, signIn, signOut, auth } = NextAuth({
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   adapter: PrismaAdapter(prisma as any),
+  pages: { signIn: "/login", error: "/login" },
   session: { strategy: "jwt" },
   providers: [
     // Без ключей Google не подключается (#124): кнопка на /login смотрит на
@@ -69,6 +81,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
               name: true,
               email: true,
               password: true,
+              sessionVersion: true,
               image: true,
             }
           });
@@ -90,6 +103,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
           // Do not return password to JWT
           return {
             id: user.id,
+            sessionVersion: user.sessionVersion,
             name: user.name,
             email: user.email,
             image: user.image,
@@ -105,13 +119,26 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       if (token.sub && session.user) {
         session.user.id = token.sub;
       }
+      session.sessionVersion = Number(token.sessionVersion ?? 0);
+      session.signedInAt = Number(token.signedInAt ?? 0);
       return session;
     },
     async jwt({ token, user }) {
       if (user) {
         token.sub = user.id;
+        // Версия из той же строки, по которой проверялся пароль. Параллельная
+        // смена пароля не должна дать старому входу новую версию.
+        token.sessionVersion = user.sessionVersion ?? 0;
+        token.signedInAt = Date.now();
+        return token;
       }
-      return token;
+      if (!token.sub) return null;
+      const current = await prisma.user.findUnique({
+        where: { id: token.sub },
+        select: { sessionVersion: true },
+      });
+      // Выпущенные до миграции сессии действуют до первого отзыва.
+      return current && current.sessionVersion === (token.sessionVersion ?? 0) ? token : null;
     },
   },
 });

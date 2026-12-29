@@ -41,6 +41,7 @@ export default function LoginForm({ google }: { google: boolean }) {
   const [email, setEmail] = useState("");
   const searchParams = useSearchParams();
   const registered = searchParams.get("registered");
+  const loginError = searchParams.get("error");
 
   async function handleSubmit(formData: FormData) {
     setLoading(true);
@@ -62,6 +63,13 @@ export default function LoginForm({ google }: { google: boolean }) {
     <Card className="space-y-6">
       <div className="space-y-2 text-center">
         <h1 className="text-2xl font-bold">Вход в аккаунт</h1>
+        {loginError && (
+          <p role="alert" className="text-sm text-danger">
+            {loginError === "OAuthAccountNotLinked"
+              ? "Внешний вход не связан с этим аккаунтом. Используйте прежний способ входа."
+              : "Не удалось войти. Попробуйте ещё раз."}
+          </p>
+        )}
         {registered && (
           <p className="text-sm text-success">
             Регистрация успешна — теперь можно войти.
