@@ -267,3 +267,166 @@ describe("TimerWorkspace: правка последней сборки (#122)", 
     expect(deleteSolveMock).not.toHaveBeenCalled();
   });
 });
+
+/*
+  #207: сценарий сохранения между попытками. Ответ первой задержан, вторая
+  уже закончилась — отказ или успех первой приходит при результате второй.
+  Экран обязан показать, какой именно сборке не повезло: сообщением с номером
+  замера и меткой в списке, где по времени видно потерянную строку.
+*/
+describe("TimerWorkspace: потерянная между замерами сборка (#207)", () => {
+  it("задержанный отказ первой остаётся на её строке, когда вторая записана", async () => {
+    let failFirst: (value: { success: false; error: string }) => void = () => {};
+    saveSolveMock
+      .mockImplementationOnce(() => new Promise((resolve) => (failFirst = resolve)))
+      .mockResolvedValueOnce({ success: true, id: "вторая" });
+    const user = userEvent.setup();
+    render(<TimerWorkspace canSave />);
+
+    await solve(user, 5_000); // A — ответ задержан
+    await solve(user, 6_000); // Б — записалась
+
+    await act(async () => failFirst({ success: false, error: "Сервер недоступен" }));
+
+    // Сообщение называет первый замер, а не висящий на экране второй.
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Не записана сборка №1: Сервер недоступен"
+    );
+    // В списке видно, какая запись потеряна: метка только на строке A.
+    const [newest, older] = Array.from(screen.getByTestId("solve-list").children);
+    expect(newest.textContent).toContain("6.00");
+    expect(newest.textContent).not.toContain("не записана");
+    expect(older.textContent).toContain("5.00");
+    expect(older.textContent).toContain("не записана");
+  });
+
+  it("задержанный успех первой не снимает метку со второй и не гасит её отказ", async () => {
+    let answerFirst: (value: { success: true; id: string }) => void = () => {};
+    saveSolveMock
+      .mockImplementationOnce(() => new Promise((resolve) => (answerFirst = resolve)))
+      .mockResolvedValueOnce({ success: false, error: "Сервер недоступен" });
+    const user = userEvent.setup();
+    render(<TimerWorkspace canSave />);
+
+    await solve(user, 5_000); // A — ответ задержан
+    await solve(user, 6_000); // Б — отказ
+    await act(async () => {});
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Не записана сборка №2: Сервер недоступен"
+    );
+
+    await act(async () => answerFirst({ success: true, id: "первая" }));
+
+    // Успех A касается только строки A: ошибка Б и её метка на месте.
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Не записана сборка №2: Сервер недоступен"
+    );
+    const [newest, older] = Array.from(screen.getByTestId("solve-list").children);
+    expect(newest.textContent).toContain("не записана");
+    expect(older.textContent).not.toContain("не записана");
+  });
+});
+
+/*
+  #222: остановка тапом вне контейнера не должна нажимать кнопки, которые
+  раскрываются в момент остановки. Пока палец ещё на экране, STOPPED уже
+  снял data-focus — [data-chrome] снова кликабельны, и браузер на отпускании
+  синтезирует click в точку тапа. Кнопка под пальцем срабатывать не должна.
+*/
+describe("TimerWorkspace: тап-остановка не рождает клик (#222)", () => {
+  it("pointerdown в окне останавливает замер, а следующий click по «Новый скрамбл» не меняет скрамбл", () => {
+    render(<TimerWorkspace canSave />);
+    const timer = screen.getByTestId("timer");
+
+    fireEvent.pointerDown(timer);
+    fireEvent.pointerUp(timer);
+    expect(timer.getAttribute("data-state")).toBe("RUNNING");
+    expect(scramble()).toBe("скрамбл-1");
+
+    const newScramble = screen.getByTestId("new-scramble");
+    expect(newScramble.closest("[data-chrome]")).not.toBeNull();
+
+    now += 5_000;
+    fireEvent.pointerDown(document.body);
+    expect(timer.getAttribute("data-state")).toBe("STOPPED");
+    // Остановка замера сама выдала следующий скрамбл.
+    expect(scramble()).toBe("скрамбл-2");
+    const issued = generateScrambleMock.mock.calls.length;
+
+    // Синтезированный клик от того же тапа не должен дойти до кнопки;
+    // браузер синтезирует клик тапа с detail > 0.
+    fireEvent.click(newScramble, { detail: 1 });
+
+    expect(timer.getAttribute("data-state")).toBe("STOPPED");
+    expect(generateScrambleMock).toHaveBeenCalledTimes(issued);
+    expect(scramble()).toBe("скрамбл-2");
+  });
+
+  function pointer(type: "pointerdown" | "pointercancel", pointerId: number) {
+    // При отсутствии PointerEvent среда тестов теряет pointerId из параметров события.
+    fireEvent(document.body, Object.assign(new Event(type, { bubbles: true, cancelable: true }), { pointerId }));
+  }
+
+  it("после pointercancel независимый click() кнопки срабатывает (#222)", async () => {
+    // Воспроизведение владельца: тап отменён — синтезированного клика не
+    // будет, перехватчик обязан сняться, а не глушить чужие кнопки до таймаута.
+    render(<TimerWorkspace canSave />);
+    const timer = screen.getByTestId("timer");
+
+    fireEvent.keyDown(window, { code: "Space", key: " " });
+    fireEvent.keyUp(window, { code: "Space", key: " " });
+    expect(timer.getAttribute("data-state")).toBe("RUNNING");
+
+    now += 5_000;
+    pointer("pointerdown", 17);
+    expect(timer.getAttribute("data-state")).toBe("STOPPED");
+    await act(async () => {});
+
+    pointer("pointercancel", 17);
+    act(() => screen.getByTestId("new-scramble").click());
+
+    expect(scramble()).toBe("скрамбл-3");
+  });
+
+  it("клик с detail === 0 проходит сквозь живой перехватчик (#222)", async () => {
+    // Клавиатурная активация даёт click с detail === 0: это не синтезированный
+    // клик тапа, перехватчик не имеет права её глушить.
+    render(<TimerWorkspace canSave />);
+    const timer = screen.getByTestId("timer");
+
+    fireEvent.pointerDown(timer);
+    fireEvent.pointerUp(timer);
+    expect(timer.getAttribute("data-state")).toBe("RUNNING");
+
+    now += 5_000;
+    pointer("pointerdown", 17);
+    expect(timer.getAttribute("data-state")).toBe("STOPPED");
+    await act(async () => {});
+
+    act(() => screen.getByTestId("new-scramble").click());
+
+    expect(scramble()).toBe("скрамбл-3");
+  });
+
+  it.each([
+    { cancelled: 17, expected: "скрамбл-3" },
+    { cancelled: 23, expected: "скрамбл-2" },
+  ])("при остановке указателем 17 и отмене $cancelled остаётся $expected (#222)", async ({ cancelled, expected }) => {
+    render(<TimerWorkspace canSave />);
+    const timer = screen.getByTestId("timer");
+
+    fireEvent.pointerDown(timer);
+    fireEvent.pointerUp(timer);
+    expect(timer.getAttribute("data-state")).toBe("RUNNING");
+
+    now += 5_000;
+    pointer("pointerdown", 17);
+    expect(timer.getAttribute("data-state")).toBe("STOPPED");
+    await act(async () => {});
+
+    pointer("pointercancel", cancelled);
+    fireEvent.click(screen.getByTestId("new-scramble"), { detail: 1 });
+
+    expect(scramble()).toBe(expected);
+  });
+});

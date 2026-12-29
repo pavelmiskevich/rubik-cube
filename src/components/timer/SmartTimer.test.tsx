@@ -315,7 +315,7 @@ describe("SmartTimer: сохранение", () => {
 
     await solveWithSpace(user, 3_000);
     expect((await screen.findByRole("alert")).textContent).toBe(
-      "Войдите, чтобы сохранять результаты"
+      "Не записана сборка №1: Войдите, чтобы сохранять результаты"
     );
 
     await user.keyboard("[Space>]");
@@ -331,8 +331,193 @@ describe("SmartTimer: сохранение", () => {
     await solveWithSpace(user, 3_000);
 
     expect((await screen.findByRole("alert")).textContent).toBe(
-      "Не удалось сохранить результат"
+      "Не записана сборка №1: Не удалось сохранить результат"
     );
     expect(consoleError).toHaveBeenCalled();
+  });
+});
+
+/*
+  Мёртвые зоны и зависания управления (#222). Во время замера обвязка гаснет,
+  и подсказка обещает остановку тапом в любой точке экрана — но обработчик
+  висел только на контейнере таймера. А разрядить взведённый READY могли не
+  все способы: правый клик, системный жест (pointercancel), потеря фокуса
+  окна и пробел с модификатором оставляли зелёные 0.00, из которых следующее
+  касание запускало замер, которого человек не начинал.
+*/
+
+describe("SmartTimer: остановка тапом в любой точке окна (#222)", () => {
+  it("тап вне контейнера останавливает бегущий замер", () => {
+    const onSolve = jest.fn();
+    render(<SmartTimer onSolve={onSolve} />);
+
+    fireEvent.pointerDown(timer());
+    fireEvent.pointerUp(timer());
+    expect(state()).toBe("RUNNING");
+
+    now += 7_000;
+    fireEvent.pointerDown(document.body);
+    expect(state()).toBe("STOPPED");
+    expect(onSolve).toHaveBeenCalledWith(7000, 1);
+
+    // Отпускание тоже снаружи — результат остаётся на экране (#196).
+    fireEvent.pointerUp(document.body);
+    expect(state()).toBe("STOPPED");
+  });
+
+  it("касание самого таймера останавливает без двойного замера", () => {
+    const onSolve = jest.fn();
+    render(<SmartTimer onSolve={onSolve} />);
+
+    fireEvent.pointerDown(timer());
+    fireEvent.pointerUp(timer());
+    fireEvent.pointerDown(timer());
+    expect(state()).toBe("STOPPED");
+    expect(onSolve).toHaveBeenCalledTimes(1);
+  });
+
+  it("тап вне таймера в покое ничего не взводит и не пишет", () => {
+    render(<SmartTimer />);
+
+    fireEvent.pointerDown(document.body);
+    fireEvent.pointerUp(document.body);
+    expect(state()).toBe("IDLE");
+    expect(saveSolveMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("SmartTimer: READY не зависает (#222)", () => {
+  /*
+    Подставить правую кнопку через fireEvent.pointerDown(el, {button: 2})
+    нельзя: jsdom-PointerEvent не имеет button в init, и до React доходит
+    null. Обычное событие с property button — то, что React и читает.
+  */
+  const pointerDownWithButton = (target: Element, button: number) => {
+    const event = new Event("pointerdown", { bubbles: true, cancelable: true });
+    Object.assign(event, { button, pointerId: 1, isPrimary: true });
+    fireEvent(target, event);
+  };
+
+  it("правый клик не взводит таймер", () => {
+    render(<SmartTimer />);
+
+    pointerDownWithButton(timer(), 2);
+    expect(state()).toBe("IDLE");
+  });
+
+  it("правый клик останавливает бегущий замер — обещание «любая кнопка»", () => {
+    render(<SmartTimer />);
+
+    fireEvent.pointerDown(timer());
+    fireEvent.pointerUp(timer());
+    expect(state()).toBe("RUNNING");
+
+    pointerDownWithButton(timer(), 2);
+    expect(state()).toBe("STOPPED");
+  });
+
+  it("pointercancel снимает готовность и не запускает замер", () => {
+    render(<SmartTimer />);
+
+    fireEvent.pointerDown(timer());
+    expect(state()).toBe("READY");
+
+    fireEvent.pointerCancel(timer());
+    expect(state()).toBe("IDLE");
+
+    fireEvent.pointerUp(timer());
+    expect(state()).toBe("IDLE");
+    expect(saveSolveMock).not.toHaveBeenCalled();
+  });
+
+  it("потеря фокуса окна снимает готовность", () => {
+    render(<SmartTimer />);
+
+    fireEvent.pointerDown(timer());
+    expect(state()).toBe("READY");
+
+    fireEvent.blur(window);
+    expect(state()).toBe("IDLE");
+  });
+
+  it("пробел, отпущенный после потери фокуса, не запускает замер", async () => {
+    const user = userEvent.setup();
+    render(<SmartTimer />);
+
+    await user.keyboard("[Space>]");
+    expect(state()).toBe("READY");
+
+    fireEvent.blur(window);
+    await user.keyboard("[/Space]");
+    expect(state()).toBe("IDLE");
+    expect(saveSolveMock).not.toHaveBeenCalled();
+  });
+
+  it("в покое пробел с модификатором остаётся доступен браузеру", () => {
+    render(<SmartTimer />);
+
+    for (const modifier of [{ shiftKey: true }, { ctrlKey: true }, { altKey: true }, { metaKey: true }]) {
+      const event = new KeyboardEvent("keydown", { code: "Space", key: " ", cancelable: true, ...modifier });
+      fireEvent(window, event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(state()).toBe("IDLE");
+      fireEvent.keyUp(window, { code: "Space", key: " ", ...modifier });
+      expect(state()).toBe("IDLE");
+    }
+    expect(saveSolveMock).not.toHaveBeenCalled();
+  });
+});
+
+/*
+  #207: задержка ответа сохранения развязывает отказ с попыткой. Сообщение
+  обязано называть свой замер — и не исчезать от чужого успеха.
+*/
+describe("SmartTimer: отказ привязан к попытке (#207)", () => {
+  it("поздний отказ первой при успехе второй называет первую, а не текущую", async () => {
+    let failFirst: (value: { success: false; error: string }) => void = () => {};
+    saveSolveMock
+      .mockImplementationOnce(() => new Promise((resolve) => (failFirst = resolve)))
+      .mockResolvedValueOnce({ success: true, id: "вторая" });
+    const user = userEvent.setup();
+    const onSaveFailed = jest.fn();
+    render(<SmartTimer onSaveFailed={onSaveFailed} />);
+
+    await solveWithSpace(user, 5_000); // A — ответ задержан
+    await solveWithSpace(user, 6_000); // Б — записалась
+    await flush();
+    // Пока ответ A в пути, под результатом Б висит пустота, а не чужая ошибка.
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    failFirst({ success: false, error: "Сервер недоступен" });
+    await flush();
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Не записана сборка №1: Сервер недоступен"
+    );
+    expect(onSaveFailed.mock.calls).toEqual([[1]]);
+  });
+
+  it("поздний успех первой не скрывает отказ второй", async () => {
+    let answerFirst: (value: { success: true; id: string }) => void = () => {};
+    saveSolveMock
+      .mockImplementationOnce(() => new Promise((resolve) => (answerFirst = resolve)))
+      .mockResolvedValueOnce({ success: false, error: "Сервер недоступен" });
+    const user = userEvent.setup();
+    render(<SmartTimer />);
+
+    await solveWithSpace(user, 5_000); // A — ответ задержан
+    await solveWithSpace(user, 6_000); // Б — отказ
+    await flush();
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Не записана сборка №2: Сервер недоступен"
+    );
+
+    answerFirst({ success: true, id: "первая" });
+    await flush();
+
+    // Ответ первой не касается чужой ошибки: сообщение второй остаётся.
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Не записана сборка №2: Сервер недоступен"
+    );
   });
 });

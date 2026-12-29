@@ -9,7 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Canvas, ThreeEvent } from "@react-three/fiber";
+import { Canvas, ThreeEvent, useThree } from "@react-three/fiber";
 import {
   ContactShadows,
   Environment,
@@ -17,6 +17,7 @@ import {
   OrbitControls,
 } from "@react-three/drei";
 import * as THREE from "three";
+import CubeBoundary from "./CubeBoundary";
 import { Axis, resolveDragRotation } from "./dragRotation";
 import { BODY_COLOR, STICKER_COLORS } from "./cubeTheme";
 import type { Move } from "@/lib/cube/moves";
@@ -72,6 +73,14 @@ interface RubiksCubeProps {
    * граней, которую понимает движок.
    */
   onMove?: (move: Move) => void;
+  /**
+   * Жест по наклейке поворачивает слой. По умолчанию включён; в режиме
+   * «Посмотреть» урок выключает его (#183): ручной поворот крутит куб, а
+   * указатель алгоритма считает только ходы из текста — демонстрация и куб
+   * расходятся. Поворот обзора при этом остаётся: событие, не взятое
+   * обработчиком жеста, уходит OrbitControls.
+   */
+  layerTurnEnabled?: boolean;
 }
 
 export interface RubiksCubeRef {
@@ -143,7 +152,7 @@ function useCubeResources() {
 const CubeCore = forwardRef<
   RubiksCubeRef,
   RubiksCubeProps & { setOrbitEnabled: (enabled: boolean) => void }
->(({ onRotateEnd, onMove, setOrbitEnabled }, ref) => {
+>(({ onRotateEnd, onMove, layerTurnEnabled, setOrbitEnabled }, ref) => {
   const groupRef = useRef<THREE.Group>(null);
   const pivotRef = useRef<THREE.Group>(null);
   const cubiesRef = useRef<THREE.Mesh[]>([]);
@@ -151,6 +160,15 @@ const CubeCore = forwardRef<
   /** Повороты по одному; снятый куб разрешает все их обещания — sliceQueue.ts. */
   const [queue] = useState(() => new SliceQueue());
   const rafRef = useRef<number | null>(null);
+
+  /*
+    Сцена живёт в режиме кадров по требованию (frameloop="demand" у
+    `<Canvas>` ниже): в покое не рисуется вообще, и каждый кадр надо
+    запросить. Камера делает это сама — OrbitControls вызывает invalidate
+    на своём событии change. Анимация среза крутится своим rAF-циклом,
+    поэтому каждый её тик просит кадр здесь.
+  */
+  const invalidate = useThree((state) => state.invalidate);
 
   const dragStart = useRef<{
     point: THREE.Vector3;
@@ -196,11 +214,16 @@ const CubeCore = forwardRef<
       }
     }
 
+    // Кубики собраны императивно, мимо реконасилайзера R3F, — сам он об этом
+    // не узнает. В demand-режиме без явного запроса кадра экран мог бы
+    // остаться пустым: первый кадр иногда уходит раньше этого эффекта.
+    invalidate();
+
     return () => {
       group.clear();
       cubiesRef.current = [];
     };
-  }, [body, bodyMaterial, sticker, stickerMaterials]);
+  }, [body, bodyMaterial, sticker, stickerMaterials, invalidate]);
 
   // Any in-flight animation and every queued rotation must settle on unmount,
   // otherwise their callers await a promise that can never resolve. The
@@ -252,6 +275,7 @@ const CubeCore = forwardRef<
             progress < 0.5 ? 2 * progress * progress : -1 + (4 - 2 * progress) * progress;
 
           pivot.rotation[axis] = targetRotation * ease;
+          invalidate(); // движение есть — кадр запрошен
 
           if (progress < 1) {
             rafRef.current = requestAnimationFrame(animate);
@@ -281,7 +305,7 @@ const CubeCore = forwardRef<
         rafRef.current = requestAnimationFrame(animate);
       });
     },
-    [onRotateEnd, queue]
+    [invalidate, onRotateEnd, queue]
   );
 
   useImperativeHandle(ref, () => ({ rotateSlice }), [rotateSlice]);
@@ -318,6 +342,9 @@ const CubeCore = forwardRef<
   }, [endPointerSession]);
 
   const handlePointerDown = (event: ThreeEvent<PointerEvent>) => {
+    // Просмотр: жест по наклейке не начинаем и orbit не глушим — событие
+    // достаётся обзору, куб остаётся таким, каким его ведёт плеер (#183).
+    if (!layerTurnEnabled) return;
     event.stopPropagation();
     if (queue.busy) return;
 
@@ -394,39 +421,72 @@ const CubeCore = forwardRef<
 
 CubeCore.displayName = "CubeCore";
 
-const RubiksCube = forwardRef<RubiksCubeRef, RubiksCubeProps>(({ onRotateEnd, onMove }, ref) => {
-  const [orbitEnabled, setOrbitEnabled] = useState(true);
+const RubiksCube = forwardRef<RubiksCubeRef, RubiksCubeProps>(
+  ({ onRotateEnd, onMove, layerTurnEnabled = true }, ref) => {
+    const [orbitEnabled, setOrbitEnabled] = useState(true);
 
-  return (
-    <div className="w-full h-full min-h-[400px] touch-none">
-      <Canvas
-        camera={{ position: [5, 5, 5], fov: 45 }}
-        gl={{ antialias: true, toneMapping: THREE.ACESFilmicToneMapping }}
-      >
-        <ambientLight intensity={0.5} />
-        <directionalLight position={[10, 10, 10]} intensity={1.2} />
-        <CubeCore
-          ref={ref}
-          onRotateEnd={onRotateEnd}
-          onMove={onMove}
-          setOrbitEnabled={setOrbitEnabled}
-        />
-        {/*
-          Окружение собирается из источников прямо здесь. Пресеты (preset="...")
-          использовать нельзя: drei скачивает для них HDRI с raw.githack.com в
-          рантайме — это внешняя зависимость, которой в спеке нет. С детьми и без
-          preset/files загрузчик не вызывается вовсе.
-        */}
-        <Environment resolution={128}>
-          <Lightformer form="rect" intensity={2} position={[0, 4, 2]} scale={6} />
-          <Lightformer form="rect" intensity={1} position={[-4, 1, 2]} scale={4} />
-        </Environment>
-        <ContactShadows position={[0, -1.7, 0]} opacity={0.45} blur={2.4} far={4} />
-        <OrbitControls enablePan={false} enableZoom enabled={orbitEnabled} />
-      </Canvas>
-    </div>
-  );
-});
+    /*
+      Граница стоит здесь, а не на трёх местах использования: без WebGL
+      three.js бросает при создании рендерера, R3F v9 пересобирает ошибку в
+      рендер (`if (error) throw error`), и она уходит к ближайшей границе.
+      Одна обёртка над Canvas закрывает лендинг, урок и тренажёр, а ref на
+      куб при этом просто не появляется — LessonCube и LessonPlayer уже
+      живут с null-кубом (так он ведёт себя, пока чанк ещё грузится).
+    */
+    return (
+      <div className="w-full h-full min-h-[400px] touch-none">
+        <CubeBoundary>
+          <Canvas
+            frameloop="demand"
+            camera={{ position: [5, 5, 5], fov: 45 }}
+            gl={{ antialias: true, toneMapping: THREE.ACESFilmicToneMapping }}
+          >
+            <ambientLight intensity={0.5} />
+            <directionalLight position={[10, 10, 10]} intensity={1.2} />
+            <CubeCore
+              ref={ref}
+              onRotateEnd={onRotateEnd}
+              onMove={onMove}
+              layerTurnEnabled={layerTurnEnabled}
+              setOrbitEnabled={setOrbitEnabled}
+            />
+            {/*
+              Окружение собирается из источников прямо здесь. Пресеты (preset="...")
+              использовать нельзя: drei скачивает для них HDRI с raw.githack.com в
+              рантайме — это внешняя зависимость, которой в спеке нет. С детьми и без
+              preset/files загрузчик не вызывается вовсе.
+            */}
+            <Environment resolution={128}>
+              <Lightformer form="rect" intensity={2} position={[0, 4, 2]} scale={6} />
+              <Lightformer form="rect" intensity={1} position={[-4, 1, 2]} scale={4} />
+            </Environment>
+            {/*
+              ContactShadows остаётся с кадровым режимом по умолчанию: в demand-режиме
+              её useFrame без движения не вызывается вовсе, а в движении тень живая.
+              frames={1} был бы дешевле, но печатал бы тень с первого же кадра —
+              а он может прийти раньше, чем эффект соберёт кубики, и тень осталась
+              бы пустой навсегда.
+            */}
+            <ContactShadows position={[0, -1.7, 0]} opacity={0.45} blur={2.4} far={4} />
+            {/*
+              Пределы зума (#131): ближе пяти в куб вжимаешься камерой в сам
+              корпус и теряешь ориентацию, дальше шестнадцати куб превращается
+              в точку и жесты попаданий по стикерам становятся мучением.
+              Стартовая позиция [5, 5, 5] — это 8.66, середина диапазона.
+            */}
+            <OrbitControls
+              enablePan={false}
+              enableZoom
+              enabled={orbitEnabled}
+              minDistance={5}
+              maxDistance={16}
+            />
+          </Canvas>
+        </CubeBoundary>
+      </div>
+    );
+  }
+);
 
 RubiksCube.displayName = "RubiksCube";
 

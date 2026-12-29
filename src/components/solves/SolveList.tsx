@@ -71,7 +71,11 @@ function StatsSolveActions({
 }
 
 interface SolveListProps {
-  solves: (SolveEntry & { key?: string })[];
+  /**
+   * `unsaved` — сборка таймера, которую не удалось записать (#207): без метки
+   * в списке не видно, какая попытка потеряна, когда отказ пришёл позже.
+   */
+  solves: (SolveEntry & { key?: string; unsaved?: boolean })[];
   editSolveAction?: EditSolveAction;
 }
 
@@ -96,6 +100,7 @@ export default function SolveList({ solves, editSolveAction }: SolveListProps) {
                 {formatSolveTime(effectiveTime(solve))}
               </span>
               {!solve.isDNF && solve.isPlusTwo && <Badge tone="warning">+2</Badge>}
+              {solve.unsaved && <Badge tone="danger">не записана</Badge>}
             </span>
             {editSolveAction && solve.id && (
               <StatsSolveActions
