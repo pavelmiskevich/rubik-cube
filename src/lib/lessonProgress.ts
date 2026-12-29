@@ -61,6 +61,14 @@ export function nextProgress(
     : next;
 }
 
+// Чтение и перенос отметки из другой вкладки принимают одни и те же записи.
+function isProgressEntry(value: unknown): value is ProgressEntry {
+  if (typeof value !== "object" || value === null) return false;
+  const { stepIndex, completed } = value as Record<string, unknown>;
+  return typeof stepIndex === "number" && Number.isInteger(stepIndex) &&
+    stepIndex >= 0 && typeof completed === "boolean";
+}
+
 /**
  * Запись, пришедшая извне, — из localStorage или от клиента в серверное
  * действие. Всё, что не похоже на прогресс, отбрасывается.
@@ -70,15 +78,8 @@ export function nextProgress(
  * пройденном из-за этого незачем.
  */
 export function sanitizeEntry(value: unknown, stepCount: number): ProgressEntry | null {
-  if (stepCount <= 0 || typeof value !== "object" || value === null) return null;
-
-  const { stepIndex, completed } = value as Record<string, unknown>;
-  if (typeof stepIndex !== "number" || !Number.isInteger(stepIndex) || stepIndex < 0) {
-    return null;
-  }
-  if (typeof completed !== "boolean") return null;
-
-  return { stepIndex: Math.min(stepIndex, stepCount - 1), completed };
+  if (stepCount <= 0 || !isProgressEntry(value)) return null;
+  return { stepIndex: Math.min(value.stepIndex, stepCount - 1), completed: value.completed };
 }
 
 /** Читает объект целиком, включая записи других версий курса. */
@@ -155,10 +156,7 @@ export function writeLocalProgress(
   try {
     const current = parseStoredProgress(storage.getItem(LOCAL_PROGRESS_KEY));
     const stored = current[slug];
-    const everCompleted =
-      typeof stored === "object" &&
-      stored !== null &&
-      (stored as Record<string, unknown>).completed === true;
+    const everCompleted = isProgressEntry(stored) && stored.completed;
     storage.setItem(
       LOCAL_PROGRESS_KEY,
       JSON.stringify({ ...current, [slug]: { ...entry, completed: entry.completed || everCompleted } })

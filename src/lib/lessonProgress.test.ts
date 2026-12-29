@@ -126,6 +126,27 @@ describe("локальное хранилище", () => {
     });
   });
 
+  it.each([
+    { stepIndex: -1, completed: true },
+    { completed: true },
+    { stepIndex: 1.5, completed: true },
+    { stepIndex: "1", completed: true },
+  ])("шаг из повреждённой записи %j не передаёт завершение", (cross) => {
+    const storage = memoryStorage({ [LOCAL_PROGRESS_KEY]: JSON.stringify({ cross }) });
+    expect(readLocalProgress(storage, lessons)).toEqual({});
+    writeLocalProgress(storage, "cross", { stepIndex: 1, completed: false });
+    expect(readLocalProgress(storage, lessons).cross).toEqual({ stepIndex: 1, completed: false });
+  });
+
+  it("после сокращения урока шаг ограничивается, а завершение сохраняется", () => {
+    const storage = memoryStorage({
+      [LOCAL_PROGRESS_KEY]: JSON.stringify({ cross: { stepIndex: 9, completed: true } }),
+    });
+    expect(readLocalProgress(storage, lessons).cross).toEqual({ stepIndex: 3, completed: true });
+    writeLocalProgress(storage, "cross", { stepIndex: 1, completed: false });
+    expect(readLocalProgress(storage, lessons).cross).toEqual({ stepIndex: 1, completed: true });
+  });
+
   it("запись из устаревшей вкладки не снимает сохранённое завершение", () => {
     // Другая вкладка уже записала завершение; эта помнит урок без отметки и
     // пишет новый шаг — отметка в хранилище обязана пережить запись (#197).
