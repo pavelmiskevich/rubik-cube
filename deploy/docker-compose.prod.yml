@@ -9,7 +9,9 @@
 #
 # Сервер общий, поэтому: своё имя проекта, своя сеть и тома; приложение слушает
 # только 127.0.0.1 (наружу его отдаёт системный веб-сервер), база не
-# публикуется вовсе; у каждого контейнера — потолок памяти и ротация логов.
+# публикуется вовсе; у каждого контейнера — потолок памяти, процессора и
+# процессов, ротация логов и минимальные привилегии (#127): cap_drop ALL,
+# no-new-privileges, а там, где запись на диск не нужна, — read_only с tmpfs.
 name: rubik-cube
 
 x-logging: &logging
@@ -17,6 +19,14 @@ x-logging: &logging
   options:
     max-size: "10m"
     max-file: "3"
+
+# Общее ужесточение (#127): на общем сервере контейнер не должен ни сожрать
+# чужие ядра, ни поднять привилегии изнутри.
+x-hardening: &hardening
+  cpus: 1.0
+  pids_limit: 256
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
 
 services:
   app:
@@ -37,9 +47,27 @@ services:
       migrate:
         condition: service_completed_successfully
     mem_limit: 512m
+    # Приложение пишет только во временные каталоги: /tmp и кеш Next
+    # (оптимизатор картинок аватаров). Остальная файловая система — read_only.
+    # Хеш пароля намеренно тяжёлый, потолок CPU не даёт потоку входов занять
+    # ядра соседей.
+    <<: *hardening
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /app/.next/cache
+    # Тот же /api/health, что у HEALTHCHECK образа, но объявлен здесь: на него
+    # опираются `docker compose up -d --wait` при выкладке и `docker compose ps`.
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 30s
+      timeout: 3s
+      start_period: 20s
+      retries: 3
     logging: *logging
 
   # Образ стадии builder: в нём есть CLI Prisma, которого нет в standalone-сборке.
+  # Мимолётный, но на общем сервере тоже под потолками; запись — только во /tmp.
   migrate:
     image: ghcr.io/pavelmiskevich/rubik-cube:migrate-${IMAGE_TAG:?IMAGE_TAG не задан}
     command: ["npx", "prisma", "migrate", "deploy"]
@@ -49,11 +77,21 @@ services:
       db:
         condition: service_healthy
     mem_limit: 512m
+    <<: *hardening
+    read_only: true
+    tmpfs: [/tmp]
     logging: *logging
 
   db:
     image: postgres:16-alpine
     restart: unless-stopped
+    # Каталог данных в образе и на серверном томе принадлежит postgres,
+    # поэтому контейнер стартует сразу им: не нужны ни su-exec, ни chown,
+    # ни обход прав — и cap_add остаётся пустым под cap_drop ALL. Возвращать
+    # CHOWN/SETUID/SETGID (как советует ишью) мало: дойдя до chmod 00700 на
+    # каталоге данных, entrypoint требует ещё и DAC_OVERRIDE — ровно тот обход
+    # прав, ради отмены которого здесь и cap_drop.
+    user: postgres
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
@@ -66,6 +104,14 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     mem_limit: 384m
+    <<: *hardening
+    # Пишет том данных, сокет — в /var/run/postgresql (tmpfs по умолчанию
+    # мировой с sticky-битом, а chmod entrypoint'а неудачен молча, через || :),
+    # временные файлы сортировок — в /tmp.
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/run/postgresql
     logging: *logging
 
 volumes:

@@ -174,12 +174,23 @@ export default function SmartTimer({
     );
   }, [canSave, setState, updateDisplay, clearSaveError, reportSaveError]);
 
+  // После ухода указателя, отмены жеста или потери фокуса отпускания можно не дождаться.
+  const disarm = useCallback(() => {
+    if (stateRef.current === "READY") {
+      setState("IDLE");
+      updateDisplay(0);
+    }
+  }, [setState, updateDisplay]);
+
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.code === "Space") event.preventDefault();
+      const space = event.code === "Space";
+      const modified = event.ctrlKey || event.altKey || event.metaKey || event.shiftKey;
+      if (space && stateRef.current === "IDLE" && modified) return;
+      if (space) event.preventDefault();
       if (event.repeat) return;
 
-      if (stateRef.current === "IDLE" && event.code === "Space") {
+      if (stateRef.current === "IDLE" && space) {
         arm();
       } else if (stateRef.current === "RUNNING") {
         stopTimer();
@@ -194,18 +205,88 @@ export default function SmartTimer({
       }
     };
 
+    /*
+      Перехватчик синтезированного клика от остановочного тапа (#222).
+      Остановка происходит на pointerdown, а палец ещё на экране: STOPPED
+      раскрывает [data-chrome], и браузер на отпускании синтезирует click
+      в точку тапа — именно по оказавшейся под пальцем кнопке. Перехватчик
+      одноразовый и снимается сам: по срабатыванию, при следующем
+      pointerdown, при отмене того же указателя (pointercancel) и по
+      таймауту (если click так и не синтезировался), а также при
+      размонтировании — иначе поглощён был бы чужой поздний клик.
+    */
+    let swallowClick: ((event: MouseEvent) => void) | null = null;
+    let swallowTimer: ReturnType<typeof setTimeout> | null = null;
+    // Указатель остановочного тапа: его pointercancel значит, что
+    // синтезированного клика уже не будет.
+    let swallowPointerId: number | null = null;
+    const clearSwallowClick = () => {
+      if (swallowClick) window.removeEventListener("click", swallowClick, true);
+      if (swallowTimer !== null) clearTimeout(swallowTimer);
+      swallowClick = null;
+      swallowTimer = null;
+      swallowPointerId = null;
+    };
+
+    // Тап где угодно в окне останавливает бег: на телефоне контейнер —
+    // середина экрана, а подсказка обещает «любая кнопка/тап» (#222). Тап
+    // внутри контейнера сначала гасит контейнерный обработчик, до сюда
+    // состояние доходит уже STOPPED — двойного замера нет.
+    const handleWindowPointerDown = (event: PointerEvent) => {
+      if (stateRef.current !== "RUNNING") {
+        clearSwallowClick();
+        return;
+      }
+      event.preventDefault();
+      clearSwallowClick();
+      const swallow = (click: MouseEvent) => {
+        // detail === 0 — активация с клавиатуры, не синтезированный клик
+        // тапа: её перехватчик глушить не должен (#222).
+        if (click.detail === 0) return;
+        click.preventDefault();
+        click.stopPropagation();
+        clearSwallowClick();
+      };
+      swallowClick = swallow;
+      swallowPointerId = event.pointerId;
+      window.addEventListener("click", swallow, true);
+      swallowTimer = setTimeout(clearSwallowClick, 1_000);
+      stopTimer();
+    };
+
+    // Отменённый указатель не доживает до клика — снимаем перехватчик
+    // сразу, иначе он оглушит чужую кнопку на всю секунду (#222).
+    const handleWindowPointerCancel = (event: PointerEvent) => {
+      if (swallowPointerId !== null && event.pointerId === swallowPointerId) clearSwallowClick();
+    };
+
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("keyup", handleKeyUp);
+    window.addEventListener("pointerdown", handleWindowPointerDown);
+    window.addEventListener("pointercancel", handleWindowPointerCancel);
+    window.addEventListener("blur", disarm);
 
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("keyup", handleKeyUp);
+      window.removeEventListener("pointerdown", handleWindowPointerDown);
+      window.removeEventListener("pointercancel", handleWindowPointerCancel);
+      window.removeEventListener("blur", disarm);
+      clearSwallowClick();
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
     };
-  }, [arm, setState, startTimer, stopTimer]);
+  }, [arm, disarm, setState, startTimer, stopTimer]);
 
   const handlePointerDown = (event: React.PointerEvent) => {
     event.preventDefault();
+    // Правый клик не взводит таймер: контекстное меню съедает pointerup,
+    // и человек остаётся на зелёных 0.00 (#222). Бег остановит — подсказка
+    // обещает «любая кнопка». В браузере button — число всегда; typeof
+    // бережёт подменённые события тестов, где кнопки нет вовсе.
+    if (typeof event.button === "number" && event.button !== 0) {
+      if (stateRef.current === "RUNNING") stopTimer();
+      return;
+    }
     // STOPPED на нажатии случается только после остановочного клика, чьё
     // отпускание ушло за пределы таймера: до него оно не дошло и таймер не
     // вернулся в покой. Взводим как из IDLE — иначе первый старт, следующий за
@@ -227,15 +308,6 @@ export default function SmartTimer({
     }
   };
 
-  // Sliding off the timer is not a release: starting a solve the user never
-  // committed to would cost them the attempt, so an armed timer just disarms.
-  const handlePointerLeave = () => {
-    if (stateRef.current === "READY") {
-      setState("IDLE");
-      updateDisplay(0);
-    }
-  };
-
   let colorClass = "text-text";
   if (timerState === "READY") colorClass = "text-success";
   else if (timerState === "STOPPED") colorClass = "text-muted";
@@ -247,7 +319,8 @@ export default function SmartTimer({
       data-state={timerState}
       onPointerDown={handlePointerDown}
       onPointerUp={handlePointerUp}
-      onPointerLeave={handlePointerLeave}
+      onPointerLeave={disarm}
+      onPointerCancel={disarm}
     >
       <div
         ref={timeDisplayRef}
