@@ -13,16 +13,26 @@ import Button from "@/components/ui/Button";
   серверном логе, показываем его: по нему ошибку можно найти, если повтор не
   помог.
 */
+function readDigest(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null || !("digest" in error)) {
+    return undefined;
+  }
+  const { digest } = error as { digest?: unknown };
+  return typeof digest === "string" && digest.length > 0 ? digest : undefined;
+}
+
 export default function ErrorBoundary({
   error,
   retry,
 }: {
-  error: Error & { digest?: string };
+  error: unknown;
   retry: () => void;
 }) {
   useEffect(() => {
     console.error(error);
   }, [error]);
+
+  const digest = readDigest(error);
 
   return (
     <div className="mx-auto flex w-full max-w-md flex-col items-center gap-4 py-16 text-center">
@@ -31,13 +41,16 @@ export default function ErrorBoundary({
         Страница не открылась. Попробуйте ещё раз — если не поможет,
         вернитесь на главную.
       </p>
-      {error.digest && (
-        <p className="font-mono text-xs text-muted">Код ошибки: {error.digest}</p>
+      {digest && (
+        <p className="font-mono text-xs text-muted">Код ошибки: {digest}</p>
       )}
       <div className="mt-2 flex flex-wrap justify-center gap-3">
         <Button onClick={() => retry()}>Попробовать снова</Button>
-        <Link href="/" className="inline-block">
-          <Button variant="secondary">На главную</Button>
+        <Link
+          href="/"
+          className="inline-flex items-center justify-center rounded-control px-4 py-2 text-sm font-semibold transition-opacity border bg-surface-2 text-text hover:bg-surface"
+        >
+          На главную
         </Link>
       </div>
     </div>

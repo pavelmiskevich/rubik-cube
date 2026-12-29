@@ -33,7 +33,6 @@ export const metadata: Metadata = {
     type: "website",
     siteName: SITE_NAME,
     locale: "ru_RU",
-    url: "/",
     title: SITE_TITLE,
     description: SITE_DESCRIPTION,
   },

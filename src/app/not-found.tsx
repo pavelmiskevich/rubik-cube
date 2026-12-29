@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import Button from "@/components/ui/Button";
 
 /*
   Issue #128: фреймворковая 404 была на английском и без оформления сайта.
@@ -23,11 +22,17 @@ export default function NotFound() {
         Такой страницы нет: возможно, адрес устарел или в нём опечатка.
       </p>
       <div className="mt-2 flex flex-wrap justify-center gap-3">
-        <Link href="/" className="inline-block">
-          <Button>На главную</Button>
+        <Link
+          href="/"
+          className="inline-flex items-center justify-center rounded-control px-4 py-2 text-sm font-semibold transition-opacity bg-accent text-white hover:opacity-90"
+        >
+          На главную
         </Link>
-        <Link href="/learn" className="inline-block">
-          <Button variant="secondary">Курс</Button>
+        <Link
+          href="/learn"
+          className="inline-flex items-center justify-center rounded-control px-4 py-2 text-sm font-semibold transition-opacity border bg-surface-2 text-text hover:bg-surface"
+        >
+          Курс
         </Link>
       </div>
     </div>

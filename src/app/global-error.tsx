@@ -13,7 +13,7 @@ export default function GlobalError({
   error,
   retry,
 }: {
-  error: Error & { digest?: string };
+  error: unknown;
   retry: () => void;
 }) {
   // Серверного лога у этого экрана может и не быть — пишем в консоль браузера.
