@@ -28,7 +28,15 @@ export function averageHint(count: number, needed: number): string | null {
   return `ещё ${needed - count} до Ao${needed}`;
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+// В поясе зрителя сутки могут длиться 23 или 25 часов. В UTC переносим
+// только календарные поля, чтобы сравнивать даты без влияния перевода часов.
+function calendarDay(date: Date, formatter: Intl.DateTimeFormat) {
+  const parts = formatter.formatToParts(date);
+  const field = (key: "year" | "month" | "day") =>
+    Number(parts.find((part) => part.type === key)?.value);
+  const year = field("year");
+  return { year, day: Date.UTC(year, field("month") - 1, field("day")) / 86_400_000 };
+}
 
 /**
  * Подпись сборки в списках: «сегодня, 04:22», «вчера, 23:10», «20 нояб.,
@@ -46,18 +54,18 @@ export function formatSolveDate(date: Date, now: Date, timeZone?: string): strin
     month: "2-digit",
     day: "2-digit",
   });
-  const year = new Intl.DateTimeFormat("ru-RU", { timeZone, year: "numeric" });
   const time = new Intl.DateTimeFormat("ru-RU", {
     timeZone,
     hour: "2-digit",
     minute: "2-digit",
   }).format(date);
 
-  const day = dayKey.format(date);
-  if (day === dayKey.format(now)) return `сегодня, ${time}`;
-  if (day === dayKey.format(new Date(now.getTime() - DAY_MS))) return `вчера, ${time}`;
+  const solve = calendarDay(date, dayKey);
+  const today = calendarDay(now, dayKey);
+  if (solve.day === today.day) return `сегодня, ${time}`;
+  if (solve.day === today.day - 1) return `вчера, ${time}`;
 
-  const sameYear = year.format(date) === year.format(now);
+  const sameYear = solve.year === today.year;
   const label = new Intl.DateTimeFormat("ru-RU", {
     timeZone,
     day: "numeric",
