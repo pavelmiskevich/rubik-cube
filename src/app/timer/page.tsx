@@ -24,7 +24,7 @@ export default async function TimerPage({
 
   return (
     <div className="space-y-8">
-      <h1 className="text-3xl font-bold">Таймер</h1>
+      <h1 data-chrome className="text-3xl font-bold">Таймер</h1>
       {lesson && (
         // data-chrome: во время замера на экране остаются только цифры.
         <div data-chrome>
