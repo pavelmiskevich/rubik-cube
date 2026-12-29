@@ -22,7 +22,7 @@
   лимит подбора (#101) от неверных данных.
 */
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 const signIn = jest.fn();
@@ -127,9 +127,9 @@ describe("LoginForm: вход почтой и паролем (#213)", () => {
     await waitFor(() => expect(getSession).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(push).toHaveBeenCalledWith("/profile"));
     expect(screen.queryByRole("alert")).toBeNull();
-    // Кнопка отпущена: залипшей «Загрузка...» быть не должно.
+    // Кнопка гаснет по useFormStatus и возвращается на коммите позже — ждём.
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Войти" })).toHaveProperty("disabled", false)
+      expect(screen.getByRole("button", { name: "Войти", disabled: false })).toBeTruthy()
     );
   });
 
@@ -152,10 +152,14 @@ describe("LoginForm: вход почтой и паролем (#213)", () => {
     render(<LoginForm google={false} />);
     await fillAndSubmit();
 
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(TOO_MANY_ATTEMPTS));
+    // Кнопка гаснет по useFormStatus и возвращается на коммите позже алерта —
+    // оба ожидания в одном waitFor, иначе между ними гоночная щель.
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toBe(TOO_MANY_ATTEMPTS);
+      expect(screen.getByRole("button", { name: "Войти", disabled: false })).toBeTruthy();
+    });
     expect(push).not.toHaveBeenCalled();
     expect(getSession).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Войти" })).toHaveProperty("disabled", false);
   });
 
   it("неверные учётные данные — одно сообщение и для адреса, и для пароля", async () => {
@@ -163,9 +167,10 @@ describe("LoginForm: вход почтой и паролем (#213)", () => {
     render(<LoginForm google={false} />);
     await fillAndSubmit();
 
-    await waitFor(() =>
-      expect(screen.getByRole("alert").textContent).toBe("Неверный email или пароль")
-    );
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toBe("Неверный email или пароль");
+      expect(screen.getByRole("button", { name: "Войти", disabled: false })).toBeTruthy();
+    });
     expect(push).not.toHaveBeenCalled();
   });
 
@@ -182,7 +187,10 @@ describe("LoginForm: вход почтой и паролем (#213)", () => {
     render(<LoginForm google={false} />);
     await fillAndSubmit();
 
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(GENERIC_ERROR));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toBe(GENERIC_ERROR);
+      expect(screen.getByRole("button", { name: "Войти", disabled: false })).toBeTruthy();
+    });
     expect(push).not.toHaveBeenCalled();
     expect(getSession).not.toHaveBeenCalled();
   });
@@ -198,7 +206,10 @@ describe("LoginForm: вход почтой и паролем (#213)", () => {
     render(<LoginForm google={false} />);
     await fillAndSubmit();
 
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(GENERIC_ERROR));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toBe(GENERIC_ERROR);
+      expect(screen.getByRole("button", { name: "Войти", disabled: false })).toBeTruthy();
+    });
     expect(push).not.toHaveBeenCalled();
     expect(getSession).not.toHaveBeenCalled();
   });
@@ -208,7 +219,10 @@ describe("LoginForm: вход почтой и паролем (#213)", () => {
     render(<LoginForm google={false} />);
     await fillAndSubmit();
 
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(GENERIC_ERROR));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toBe(GENERIC_ERROR);
+      expect(screen.getByRole("button", { name: "Войти", disabled: false })).toBeTruthy();
+    });
     expect(push).not.toHaveBeenCalled();
     expect(getSession).not.toHaveBeenCalled();
   });
@@ -218,7 +232,10 @@ describe("LoginForm: вход почтой и паролем (#213)", () => {
     render(<LoginForm google={false} />);
     await fillAndSubmit();
 
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(GENERIC_ERROR));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toBe(GENERIC_ERROR);
+      expect(screen.getByRole("button", { name: "Войти", disabled: false })).toBeTruthy();
+    });
     expect(push).not.toHaveBeenCalled();
     expect(getSession).not.toHaveBeenCalled();
   });
@@ -228,9 +245,68 @@ describe("LoginForm: вход почтой и паролем (#213)", () => {
     render(<LoginForm google={false} />);
     await fillAndSubmit();
 
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(NETWORK_ERROR));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toBe(NETWORK_ERROR);
+      expect(screen.getByRole("button", { name: "Войти", disabled: false })).toBeTruthy();
+    });
     expect(push).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Войти" })).toHaveProperty("disabled", false);
+  });
+});
+
+/*
+  #203: пока ответ не пришёл, форма обязана показывать загрузку и допускать
+  ровно одну отправку. Загрузка, включаемая внутри самого действия, при
+  задержанном ответе не успевает дойти до кнопки: второй клик или Enter шлют
+  повторный вход и расходуют лимитную попытку.
+*/
+describe("LoginForm: отправка пока ждёт ответ (#203)", () => {
+  beforeEach(() => {
+    signIn.mockReset();
+    getSession.mockReset();
+    push.mockReset();
+  });
+
+  it("ответ задержан — загрузка и одна отправка; после отказа доступна новая", async () => {
+    let answer: (value: typeof SIGNED_IN | ReturnType<typeof refused>) => void = () => {};
+    signIn.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    getSession.mockResolvedValue(null);
+    const user = userEvent.setup();
+    const { container } = render(<LoginForm google={false} />);
+    await user.type(screen.getByLabelText("Электронная почта"), "ivan@example.com");
+    await user.type(screen.getByLabelText("Пароль"), "secret123");
+    await user.click(screen.getByRole("button", { name: "Войти" }));
+
+    expect(signIn).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Загрузка...", disabled: true })).toBeTruthy();
+
+    // Повторный щелчок и Enter (он зовёт requestSubmit) во время ожидания
+    // обязаны игнорироваться до ответа, а загрузка — не сниматься.
+    await user.click(screen.getByRole("button", { name: "Загрузка..." }));
+    act(() => container.querySelector("form")!.requestSubmit());
+    expect(signIn).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Загрузка...", disabled: true })).toBeTruthy();
+
+    answer(refused("credentials"));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Войти", disabled: false })).toBeTruthy()
+    );
+    expect(screen.getByRole("alert").textContent).toBe("Неверный email или пароль");
+
+    // Отказ — не тупик: следующая отправка уходит. Завершившееся действие
+    // формы React по штату очищает поля, поэтому пользователь вводит их
+    // заново — как в браузере; change вместо type, чтобы сброс не
+    // разъезжался с трекингом значений в jsdom.
+    fireEvent.change(screen.getByLabelText("Электронная почта"), {
+      target: { value: "ivan@example.com" },
+    });
+    fireEvent.change(screen.getByLabelText("Пароль"), { target: { value: "secret123" } });
+    await user.click(screen.getByRole("button", { name: "Войти" }));
+    expect(signIn).toHaveBeenCalledTimes(2);
+    answer(SIGNED_IN);
+    await waitFor(() => {
+      expect(push).toHaveBeenCalledWith("/profile");
+      expect(screen.getByRole("button", { name: "Войти", disabled: false })).toBeTruthy();
+    });
   });
 });
 
@@ -260,6 +336,9 @@ describe("LoginForm: поля после сбоя (#204)", () => {
     // Повтор не должен упираться в пустую почту: вводим только пароль заново —
     // change вместо type, чтобы reset не разъезжался с трекингом значений в jsdom.
     fireEvent.change(password, { target: { value: "secret123" } });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Войти", disabled: false })).toBeTruthy()
+    );
     await userEvent.click(screen.getByRole("button", { name: "Войти" }));
     await waitFor(() => expect(signIn).toHaveBeenCalledTimes(2));
     expect(container).toBeTruthy();

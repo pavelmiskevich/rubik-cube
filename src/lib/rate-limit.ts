@@ -42,20 +42,45 @@ export function rateLimit(
   key: string,
   { limit, windowMs }: { limit: number; windowMs: number }
 ): RateLimitResult {
-  const now = Date.now();
-  const bucket = buckets.get(key);
+  return rateLimitAll([{ key, limit, windowMs }]);
+}
 
-  if (!bucket || bucket.expiresAt <= now) {
+/** Одно окно в наборе для {@link rateLimitAll}. */
+export type RateLimitWindow = { key: string; limit: number; windowMs: number };
+
+function liveBucket(key: string, now: number): Bucket | undefined {
+  const bucket = buckets.get(key);
+  return bucket && bucket.expiresAt > now ? bucket : undefined;
+}
+
+function spendOne(key: string, windowMs: number, now: number): void {
+  const bucket = liveBucket(key, now);
+  if (!bucket) {
     if (buckets.size >= MAX_BUCKETS) sweep(now);
     buckets.set(key, { count: 1, expiresAt: now + windowMs });
-    return { allowed: true, retryAfterMs: 0 };
+    return;
   }
-
-  if (bucket.count >= limit) {
-    return { allowed: false, retryAfterMs: bucket.expiresAt - now };
-  }
-
   bucket.count += 1;
+}
+
+/**
+ * Несколько окон за один проход с единым `Date.now()`: сначала все окна
+ * проверяются без траты, и только если разрешены все, тратятся все. Отказ
+ * одного окна не сжигает квоту остальных; отказ возвращает максимальный
+ * `retryAfterMs` среди отказавших окон (#223).
+ */
+export function rateLimitAll(windows: readonly RateLimitWindow[]): RateLimitResult {
+  const now = Date.now();
+  let retryAfterMs = 0;
+  for (const { key, limit } of windows) {
+    const live = liveBucket(key, now);
+    if (live && live.count >= limit) {
+      retryAfterMs = Math.max(retryAfterMs, live.expiresAt - now);
+    }
+  }
+  if (retryAfterMs > 0) return { allowed: false, retryAfterMs };
+
+  for (const { key, windowMs } of windows) spendOne(key, windowMs, now);
   return { allowed: true, retryAfterMs: 0 };
 }
 
@@ -76,8 +101,7 @@ export function checkLimit(
   { limit, reserved = 0 }: { limit: number; reserved?: number }
 ): RateLimitResult {
   const now = Date.now();
-  const bucket = buckets.get(key);
-  const live = bucket && bucket.expiresAt > now ? bucket : undefined;
+  const live = liveBucket(key, now);
   if ((live ? live.count : 0) + reserved < limit) {
     return { allowed: true, retryAfterMs: 0 };
   }
@@ -86,14 +110,7 @@ export function checkLimit(
 
 /** Count one failure against `key`; the window opens with the first one. */
 export function recordFailure(key: string, { windowMs }: { windowMs: number }): void {
-  const now = Date.now();
-  const bucket = buckets.get(key);
-  if (!bucket || bucket.expiresAt <= now) {
-    if (buckets.size >= MAX_BUCKETS) sweep(now);
-    buckets.set(key, { count: 1, expiresAt: now + windowMs });
-    return;
-  }
-  bucket.count += 1;
+  spendOne(key, windowMs, Date.now());
 }
 
 /** Forget `key`'s failures — after a success that proves the caller legitimate. */

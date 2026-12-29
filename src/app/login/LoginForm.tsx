@@ -1,12 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { signIn, getSession } from "next-auth/react";
 import Link from "next/link";
 import { useSearchParams, useRouter } from "next/navigation";
 import Button from "@/components/ui/Button";
 import Card from "@/components/ui/Card";
 import Field from "@/components/ui/Field";
+import SubmitButton from "@/components/ui/SubmitButton";
 import { EMAIL_MAX_LENGTH, LOGIN_RATE_LIMITED } from "@/lib/credentialLimits";
 
 /**
@@ -33,7 +34,12 @@ const GENERIC_ERROR = "Что-то пошло не так";
  */
 export default function LoginForm({ google }: { google: boolean }) {
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  /*
+    #203: ровно одна отправка, пока ответ не получен. Кнопка с useFormStatus
+    гаснет с первого щелчка, но Enter внутри формы и щелчок до перерисовки
+    доходят до действия и здесь: пока ответ в пути, повтор игнорируется.
+  */
+  const inFlightRef = useRef(false);
   /*
     #204: по завершении действия формы React по штату зовёт form.reset() и
     стирает неуправляемые поля — почту приходилось набирать заново. Почту держим
@@ -46,13 +52,14 @@ export default function LoginForm({ google }: { google: boolean }) {
   const registered = searchParams.get("registered");
 
   async function handleSubmit(formData: FormData) {
-    setLoading(true);
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     setError(null);
-    const email = String(formData.get("email") ?? "").trim().toLowerCase();
+    const normalizedEmail = String(formData.get("email") ?? "").trim().toLowerCase();
     const password = String(formData.get("password") ?? "");
     try {
       const res = await signIn("credentials", {
-        email,
+        email: normalizedEmail,
         password,
         redirectTo: "/profile",
         redirect: false,
@@ -88,7 +95,7 @@ export default function LoginForm({ google }: { google: boolean }) {
     } catch {
       setError(NETWORK_ERROR);
     } finally {
-      setLoading(false);
+      inFlightRef.current = false;
     }
   }
 
@@ -131,9 +138,7 @@ export default function LoginForm({ google }: { google: boolean }) {
             Пароль после неудачной попытки введите заново.
           </p>
         )}
-        <Button type="submit" disabled={loading} className="w-full">
-          {loading ? "Загрузка..." : "Войти"}
-        </Button>
+        <SubmitButton label="Войти" className="w-full" />
       </form>
 
       {google && (
