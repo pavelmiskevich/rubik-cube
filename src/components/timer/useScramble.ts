@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ScrambleRequest, ScrambleResponse } from "./scramble";
+import { createScrambleWorker } from "./scrambleWorker";
 
 /*
   Скрамблы экрана считает фоновый поток. Первый запуск строит таблицы поиска
@@ -45,7 +46,7 @@ export function useScramble(refreshToken: number): ScrambleState {
     if (workerRef.current === null) {
       let worker: Worker;
       try {
-        worker = new Worker(new URL("./scramble.worker.ts", import.meta.url));
+        worker = createScrambleWorker();
       } catch {
         // Браузер без Worker: отказ вместо вечной «Генерации...». Каскада
         // нет: не чаще одного вызова за попытку, а повторные попытки лишь
@@ -62,13 +63,15 @@ export function useScramble(refreshToken: number): ScrambleState {
           setResult((previous) => ({ ...previous, failed: true }));
         }
       };
-      worker.onerror = () => {
-        // Поток не загрузился или умер: отказ на экран, поток выбрасываем —
-        // следующий клик поднимет новый. Прежний уже не ответит.
+      const failWorker = () => {
+        // Поток не загрузился, умер или прислал нечитаемое сообщение:
+        // отказ на экран, поток выбрасываем — следующий клик поднимет новый.
         worker.terminate();
         if (workerRef.current === worker) workerRef.current = null;
         setResult((previous) => ({ ...previous, failed: true }));
       };
+      worker.onerror = failWorker;
+      worker.onmessageerror = failWorker;
       workerRef.current = worker;
     }
     lastIdRef.current += 1;

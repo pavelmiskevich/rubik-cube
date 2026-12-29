@@ -28,6 +28,9 @@ module.exports = {
     // Coverage в ci.yml) — в знаменателе осталось бы то, что шаг сознательно
     // не измеряет, и цифра порогов зависела бы от чужих импортов этого модуля.
     "!src/lib/cube/shortSolver.ts",
+    // Генератор скрамблов случайного положения: его тест вызывает shortSolver
+    // более 170 раз и также вынесен из шага Coverage в ci.yml.
+    "!src/lib/cube/randomStateScrambler.ts",
   ],
   coverageReporters: ["text", "text-summary", "json-summary", "lcov"],
   /*

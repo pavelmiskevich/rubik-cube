@@ -406,14 +406,14 @@ describe("TimerWorkspace: тап-остановка не рождает клик
     expect(timer.getAttribute("data-state")).toBe("STOPPED");
     // Остановка замера сама выдала следующий скрамбл.
     expect(scramble()).toBe("скрамбл-2");
-    const issued = generateScrambleMock.mock.calls.length;
+    const issued = mockScramble.__issued();
 
     // Синтезированный клик от того же тапа не должен дойти до кнопки;
     // браузер синтезирует клик тапа с detail > 0.
     fireEvent.click(newScramble, { detail: 1 });
 
     expect(timer.getAttribute("data-state")).toBe("STOPPED");
-    expect(generateScrambleMock).toHaveBeenCalledTimes(issued);
+    expect(mockScramble.__issued()).toBe(issued);
     expect(scramble()).toBe("скрамбл-2");
   });
 
