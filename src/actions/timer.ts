@@ -4,7 +4,7 @@ import { auth } from "@/auth";
 import { PENALTY_FLAGS, isSolvePenalty, type SolvePenalty } from "@/lib/penalty";
 import { prisma } from "@/lib/prisma";
 import { solveLessonSlug } from "@/lib/practiceLesson";
-import { rateLimit } from "@/lib/rate-limit";
+import { rateLimit, rateLimitAll } from "@/lib/rate-limit";
 import {
   SOLVE_BURST,
   SOLVE_EDIT,
@@ -51,23 +51,29 @@ export async function saveSolve(
     return { success: false, error: "Войдите, чтобы сохранять результаты" };
   }
 
-  if (!Number.isFinite(timeMs) || timeMs <= 0 || timeMs > MAX_SOLVE_MS) {
+  // Конечность, тип и потолок — по исходному значению: операции округления и
+  // усечения падают на BigInt, а доля миллисекунды сверх часового потолка
+  // не должна проходить проверку (#223).
+  if (typeof timeMs !== "number" || !Number.isFinite(timeMs) || timeMs <= 0 || timeMs > MAX_SOLVE_MS) {
     return { success: false, error: "Некорректное время сборки" };
   }
 
   // WCA 9f1/9f2: в базу ложится записанный результат — усечённый до точности.
-  // Короче сотой — случайное касание, а не результат.
+  // Короче сотой — случайное касание, а не результат (#179, #223).
   const recorded = recordedTimeMs(timeMs);
-  if (recorded <= 0) {
+  if (recorded <= 0 || recorded > MAX_SOLVE_MS) {
     return { success: false, error: "Некорректное время сборки" };
   }
 
   // Лимиты частоты — по пользователю (#126): без них вошедший человек
   // циклом записал бы миллионы строк в базу на общем сервере.
-  for (const [name, window] of [["burst", SOLVE_BURST], ["hour", SOLVE_HOURLY]] as const) {
-    const verdict = rateLimit(`solve:${name}:${userId}`, window);
-    if (!verdict.allowed) return { success: false, error: tooFrequent(verdict.retryAfterMs) };
-  }
+  // Оба окна проверяются и тратятся одним помощником: отказ одного окна
+  // не тратит квоту другого, а отказ возвращает максимальный остаток (#223).
+  const verdict = rateLimitAll([
+    { key: `solve:burst:${userId}`, ...SOLVE_BURST },
+    { key: `solve:hour:${userId}`, ...SOLVE_HOURLY },
+  ]);
+  if (!verdict.allowed) return { success: false, error: tooFrequent(verdict.retryAfterMs) };
 
   let id: string;
   try {

@@ -33,6 +33,10 @@ const plain = LESSONS.find((lesson) => !lesson.practice)!;
 /** Что ушло в базу последним вызовом solve.create. */
 const written = () => create.mock.calls.at(-1)?.[0].data;
 
+/** Ключи окон лимита частоты: отказ по времени обязан наступать до их траты. */
+const spentLimitKeys = () =>
+  [...((globalThis as { rateLimitBuckets?: Map<string, unknown> }).rateLimitBuckets ?? new Map()).keys()];
+
 beforeEach(() => {
   auth.mockReset();
   upsert.mockReset();
@@ -134,6 +138,37 @@ describe("saveSolve", () => {
     expect(create).not.toHaveBeenCalled();
   });
 
+  it("сборка короче полумиллисекунды отклоняется, а не пишется нулём (#223)", async () => {
+    // Округление происходило после проверки: 0.1 мс проходила валидацию,
+    // превращалась в 0 мс и навсегда портила «Лучшую» сборку.
+    const result = await saveSolve(0.1, "R U");
+
+    expect(result).toEqual({ success: false, error: "Некорректное время сборки" });
+    expect(create).not.toHaveBeenCalled();
+    expect(spentLimitKeys()).toEqual([]);
+  });
+
+  it("значение на долю миллисекунды выше часового потолка отклоняется (#223)", async () => {
+    // 3 600 000,1 мс: округление до проверки давало ровно потолок, и
+    // «забытый работающим таймер» час проходил валидацию.
+    const HOUR_MS = 60 * 60 * 1000;
+    const result = await saveSolve(HOUR_MS + 0.1, "R U");
+
+    expect(result).toEqual({ success: false, error: "Некорректное время сборки" });
+    expect(create).not.toHaveBeenCalled();
+    expect(spentLimitKeys()).toEqual([]);
+  });
+
+  it("BigInt вместо числа — структурированный отказ, а не TypeError (#223)", async () => {
+    // Math.round(BigInt) бросает TypeError: точка входа обязана отвечать
+    // тем же отказом, что и для прочего некорректного времени.
+    const result = await saveSolve(12n as unknown as number, "R U");
+
+    expect(result).toEqual({ success: false, error: "Некорректное время сборки" });
+    expect(create).not.toHaveBeenCalled();
+    expect(spentLimitKeys()).toEqual([]);
+  });
+
   it("недоступная база даёт размеченную ошибку, а не исключение", async () => {
     create.mockRejectedValue(new Error("connection refused"));
 
@@ -189,6 +224,58 @@ describe("saveSolve: лимиты частоты (#126)", () => {
     }
     // 700 сборок по одной в 5 секунд — меньше часа; пройти должны ровно 600.
     expect(saved).toBe(600);
+  });
+
+  it("исчерпанный часовой лимит не подменяется окном burst (#223)", async () => {
+    const clock = clockAt(1_000_000);
+    for (let i = 0; i < 600; i++) {
+      clock.mockReturnValue(1_000_000 + i * 5_000);
+      expect((await saveSolve(12_345, "R U")).success).toBe(true);
+    }
+
+    // Часовое окно открылось первым вызовом и сгорит через 3 600 000 мс —
+    // просить человека ждать «10 с» вместо этого значит врать ему.
+    clock.mockReturnValue(4_000_000);
+    for (let i = 0; i < 12; i++) {
+      expect(await saveSolve(12_345, "R U")).toEqual({
+        success: false,
+        error: "Слишком часто — попробуйте через 600 с",
+      });
+    }
+  });
+
+  it("отклонённые по burst вызовы не сжигают часовую квоту", async () => {
+    const clock = clockAt(1_000_000);
+    for (let i = 0; i < 10; i++) {
+      expect((await saveSolve(12_345, "R U")).success).toBe(true);
+    }
+    // 600 отклонённых вызовов в том же окне burst: на старом коде каждый
+    // инкрементировал и часовой счётчик, сжигая всю квоту часа.
+    for (let i = 0; i < 600; i++) {
+      expect((await saveSolve(12_345, "R U")).success).toBe(false);
+    }
+
+    clock.mockReturnValue(1_000_000 + 10_000);
+    expect(await saveSolve(12_345, "R U")).toEqual({ success: true, id: "solve-1" });
+  });
+
+  it("повторы при исчерпанном часовом лимите не забивают burst", async () => {
+    const clock = clockAt(1_000_000);
+    for (let i = 0; i < 600; i++) {
+      clock.mockReturnValue(1_000_000 + i * 5_000);
+      expect((await saveSolve(12_345, "R U")).success).toBe(true);
+    }
+
+    // Часовое окно истекает в 4_600_000; за 5 с до этого долбим сохранение.
+    // На старом коде эти отказы расходовали burst, и после конца часа
+    // пользователь упирался в свежее окно burst ещё на секунды.
+    clock.mockReturnValue(4_595_000);
+    for (let i = 0; i < 20; i++) {
+      expect((await saveSolve(12_345, "R U")).success).toBe(false);
+    }
+
+    clock.mockReturnValue(4_600_000);
+    expect(await saveSolve(12_345, "R U")).toEqual({ success: true, id: "solve-1" });
   });
 
   it("лимит у каждого свой: соседу чужие сборки не мешают", async () => {
