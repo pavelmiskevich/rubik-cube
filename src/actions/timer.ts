@@ -4,7 +4,7 @@ import { auth } from "@/auth";
 import { PENALTY_FLAGS, isSolvePenalty, type SolvePenalty } from "@/lib/penalty";
 import { prisma } from "@/lib/prisma";
 import { solveLessonSlug } from "@/lib/practiceLesson";
-import { rateLimit } from "@/lib/rate-limit";
+import { rateLimit, rateLimitAll } from "@/lib/rate-limit";
 import {
   SOLVE_BURST,
   SOLVE_EDIT,
@@ -50,16 +50,28 @@ export async function saveSolve(
     return { success: false, error: "Войдите, чтобы сохранять результаты" };
   }
 
-  if (!Number.isFinite(timeMs) || timeMs <= 0 || timeMs > MAX_SOLVE_MS) {
+  // Конечность и потолок — по исходному значению: Math.round бросает
+  // TypeError на BigInt, а доля миллисекунды сверх часового потолка
+  // округлялась вниз и проходила проверку (#223).
+  if (!Number.isFinite(timeMs) || timeMs > MAX_SOLVE_MS) {
+    return { success: false, error: "Некорректное время сборки" };
+  }
+  // Округляем до проверки нуля: иначе дробное из (0, 0.5) проходит валидацию,
+  // округляется до 0 мс и навсегда портит «Лучшую» сборку (#223).
+  const roundedMs = Math.round(timeMs);
+  if (roundedMs <= 0) {
     return { success: false, error: "Некорректное время сборки" };
   }
 
   // Лимиты частоты — по пользователю (#126): без них вошедший человек
   // циклом записал бы миллионы строк в базу на общем сервере.
-  for (const [name, window] of [["burst", SOLVE_BURST], ["hour", SOLVE_HOURLY]] as const) {
-    const verdict = rateLimit(`solve:${name}:${userId}`, window);
-    if (!verdict.allowed) return { success: false, error: tooFrequent(verdict.retryAfterMs) };
-  }
+  // Оба окна проверяются и тратятся одним помощником: отказ одного окна
+  // не тратит квоту другого, а отказ возвращает максимальный остаток (#223).
+  const verdict = rateLimitAll([
+    { key: `solve:burst:${userId}`, ...SOLVE_BURST },
+    { key: `solve:hour:${userId}`, ...SOLVE_HOURLY },
+  ]);
+  if (!verdict.allowed) return { success: false, error: tooFrequent(verdict.retryAfterMs) };
 
   let id: string;
   try {
@@ -75,7 +87,7 @@ export async function saveSolve(
 
     ({ id } = await prisma.solve.create({
       data: {
-        timeMs: Math.round(timeMs),
+        timeMs: roundedMs,
         scramble: scramble.slice(0, MAX_SCRAMBLE_LENGTH),
         trainingSessionId: userId,
         lessonSlug: solveLessonSlug(lessonSlug),

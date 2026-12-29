@@ -69,7 +69,16 @@ jobs:
         run: npm run typecheck:cypress
 
       - name: Unit tests
+        # Полный прогон без инструментации (#133): у shortSolver.test.ts жёсткий
+        # предел времени, под Istanbul он флакает (TECHDEBT, п. 12), поэтому
+        # тесты идут без замедления инструментацией, все и целиком.
         run: npm test
+
+      - name: Coverage
+        # Замер покрытия — отдельным шагом, с shortSolver.test.ts вне замера
+        # (решение владельца в #133): пороги в jest.config.js проверяются на
+        # этом прогоне, и покрытие не может упасть незаметно.
+        run: npm run test:coverage -- --testPathIgnorePatterns='shortSolver\.test\.ts'
 
       - name: Build
         run: npm run build
