@@ -4,6 +4,7 @@ import Credentials from "next-auth/providers/credentials";
 import { PrismaAdapter } from "@auth/prisma-adapter";
 import { prisma } from "./lib/prisma";
 import bcrypt from "bcryptjs";
+import { decode as defaultJwtDecode } from "next-auth/jwt";
 import { getClientIp } from "./lib/rate-limit";
 import { EMAIL_MAX_LENGTH, passwordFits } from "./lib/credentialLimits";
 import { googleConfigured } from "./lib/googleAuth";
@@ -38,6 +39,23 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
   adapter: PrismaAdapter(prisma as any),
   pages: { signIn: "/login", error: "/login" },
   session: { strategy: "jwt" },
+  jwt: {
+    async decode(params) {
+      const token = await defaultJwtDecode(params);
+      if (!token?.sub) return null;
+      const current = await prisma.user.findUnique({
+        where: { id: token.sub },
+        select: { sessionVersion: true },
+      });
+      // Выпущенные до миграции сессии действуют до первого отзыва.
+      // Проверка в decode (а не только в callbacks.jwt) закрывает
+      // handleLoginOrRegister в OAuth-колбэке, который декодирует cookie
+      // напрямую в обход callbacks.jwt.
+      return current && current.sessionVersion === (token.sessionVersion ?? 0)
+        ? token
+        : null;
+    },
+  },
   providers: [
     // Без ключей Google не подключается (#124): кнопка на /login смотрит на
     // то же условие.
@@ -132,13 +150,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         token.signedInAt = Date.now();
         return token;
       }
-      if (!token.sub) return null;
-      const current = await prisma.user.findUnique({
-        where: { id: token.sub },
-        select: { sessionVersion: true },
-      });
-      // Выпущенные до миграции сессии действуют до первого отзыва.
-      return current && current.sessionVersion === (token.sessionVersion ?? 0) ? token : null;
+      return token.sub ? token : null;
     },
   },
 });

@@ -2,35 +2,56 @@
 
 import { useRef, useState } from "react";
 import { signOut } from "next-auth/react";
-import { manageAccount } from "@/actions/account";
+import {
+  changePassword,
+  deleteAccount,
+  revokeAllSessions,
+  type AccountActionResult,
+} from "@/actions/account";
 import Button from "@/components/ui/Button";
 import Field from "@/components/ui/Field";
-import { PASSWORD_MIN_LENGTH } from "@/lib/credentialLimits";
+import { PASSWORD_MAX_BYTES, PASSWORD_MIN_LENGTH } from "@/lib/credentialLimits";
+
+type Section = "password" | "revoke" | "delete";
 
 export default function AccountControls({ hasPassword }: { hasPassword: boolean }) {
   const busy = useRef(false);
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<{ section: Section; message: string } | null>(null);
 
-  async function submit(form: FormData) {
+  async function run(
+    section: Section,
+    action: () => Promise<AccountActionResult>,
+    redirectTo: string
+  ) {
     if (busy.current) return;
     busy.current = true;
     setPending(true);
-    setError("");
+    setError(null);
     try {
-      const result = await manageAccount(form);
+      const result = await action();
       if ("error" in result) {
-        setError(result.error);
+        setError({ section, message: result.error });
         return;
       }
-      await signOut({ redirectTo: form.get("operation") === "delete" ? "/" : "/login" });
+      await signOut({ redirectTo });
     } catch {
-      setError("Не удалось подтвердить результат. Обновите страницу и проверьте вход.");
+      setError({
+        section,
+        message: "Не удалось подтвердить результат. Обновите страницу и проверьте вход.",
+      });
     } finally {
       busy.current = false;
       setPending(false);
     }
   }
+
+  const errorFor = (section: Section) =>
+    error?.section === section ? (
+      <p role="alert" className="text-sm text-danger">
+        {error.message}
+      </p>
+    ) : null;
 
   return (
     <section className="space-y-5 border-t pt-6" aria-labelledby="security">
@@ -38,37 +59,68 @@ export default function AccountControls({ hasPassword }: { hasPassword: boolean 
       {hasPassword && (
         <details>
           <summary className="cursor-pointer py-2 font-medium">Сменить пароль</summary>
-          <form action={submit} className="mt-3 space-y-4">
-            <input type="hidden" name="operation" value="password" />
-            <Field type="password" name="currentPassword" label="Текущий пароль" autoComplete="current-password" required />
-            <Field type="password" name="newPassword" label="Новый пароль" autoComplete="new-password" minLength={PASSWORD_MIN_LENGTH} required />
+          <form
+            action={(form) => run("password", () => changePassword(form), "/login")}
+            className="mt-3 space-y-4"
+          >
+            <Field
+              type="password"
+              name="currentPassword"
+              label="Текущий пароль"
+              autoComplete="current-password"
+              required
+            />
+            <Field
+              type="password"
+              name="newPassword"
+              label="Новый пароль"
+              autoComplete="new-password"
+              minLength={PASSWORD_MIN_LENGTH}
+              required
+            />
             <p className="text-sm text-muted">
-              Минимум 8 символов, максимум 72 байта. После смены пароля войдите заново на всех устройствах.
+              Минимум {PASSWORD_MIN_LENGTH} символов, не больше {PASSWORD_MAX_BYTES} латинских букв или {PASSWORD_MAX_BYTES / 2} русских. После смены пароля войдите заново на всех устройствах.
             </p>
+            {errorFor("password")}
             <Button disabled={pending} type="submit">Сохранить пароль</Button>
           </form>
         </details>
       )}
-      <form action={submit} className="space-y-3">
-        <input type="hidden" name="operation" value="revoke" />
+      <form
+        action={() => run("revoke", revokeAllSessions, "/login")}
+        className="space-y-3"
+      >
         <p className="text-sm text-muted">Сеансы завершатся и на этом устройстве.</p>
-        <Button type="submit" variant="secondary" disabled={pending}>Завершить все сеансы</Button>
+        {errorFor("revoke")}
+        <Button type="submit" variant="secondary" disabled={pending}>
+          Завершить все сеансы
+        </Button>
       </form>
       <details className="border-t pt-4">
         <summary className="cursor-pointer py-2 font-medium text-danger">Удалить аккаунт</summary>
-        <form action={submit} className="mt-3 space-y-4">
-          <input type="hidden" name="operation" value="delete" />
+        <form
+          action={(form) => run("delete", () => deleteAccount(form), "/")}
+          className="mt-3 space-y-4"
+        >
           <p className="text-sm">Аккаунт, все сборки и прогресс уроков удалятся безвозвратно.</p>
           {hasPassword ? (
-            <Field type="password" name="deletePassword" label="Пароль для удаления" autoComplete="current-password" required />
+            <Field
+              type="password"
+              name="deletePassword"
+              label="Пароль для удаления"
+              autoComplete="current-password"
+              required
+            />
           ) : (
             <p className="text-sm">Для удаления нужно войти в аккаунт в последние пять минут.</p>
           )}
           <Field name="confirm" label="Введите УДАЛИТЬ" autoComplete="off" required />
-          <Button type="submit" disabled={pending} variant="danger">Удалить навсегда</Button>
+          {errorFor("delete")}
+          <Button type="submit" disabled={pending} variant="danger">
+            Удалить навсегда
+          </Button>
         </form>
       </details>
-      {error && <p role="alert" className="text-sm text-danger">{error}</p>}
     </section>
   );
 }

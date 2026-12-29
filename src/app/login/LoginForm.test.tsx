@@ -42,9 +42,10 @@ class CatchBoundary extends Component<{ children: ReactNode }, { digest: string 
 
 const signIn = jest.fn();
 const loginUser = jest.fn();
+let searchParams = new URLSearchParams();
 
 jest.mock("next-auth/react", () => ({ signIn: (...args: unknown[]) => signIn(...args) }));
-jest.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams() }));
+jest.mock("next/navigation", () => ({ useSearchParams: () => searchParams }));
 jest.mock("@/actions/auth", () => ({ loginUser: (...args: unknown[]) => loginUser(...args) }));
 // Модуль создаёт TextEncoder при загрузке, а в jsdom его нет; форме нужна
 // только эта константа.
@@ -64,7 +65,10 @@ async function fillAndSubmit() {
 }
 
 describe("LoginForm: вход через Google", () => {
-  beforeEach(() => signIn.mockClear());
+  beforeEach(() => {
+    signIn.mockClear();
+    searchParams = new URLSearchParams();
+  });
 
   it("без провайдера кнопки и разделителя нет", () => {
     render(<LoginForm google={false} />);
@@ -80,6 +84,42 @@ describe("LoginForm: вход через Google", () => {
     expect(screen.getByText("Или")).toBeTruthy();
     await userEvent.click(googleButton()!);
     expect(signIn).toHaveBeenCalledWith("google", { redirectTo: "/profile" });
+  });
+});
+
+describe("LoginForm: ошибки внешнего входа (#125)", () => {
+  beforeEach(() => {
+    loginUser.mockReset();
+    searchParams = new URLSearchParams();
+  });
+
+  it("показывает русское сообщение для OAuthAccountNotLinked", () => {
+    searchParams = new URLSearchParams("error=OAuthAccountNotLinked");
+    render(<LoginForm google />);
+
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Внешний вход не связан с этим аккаунтом. Используйте прежний способ входа."
+    );
+  });
+
+  it("показывает общее русское сообщение для прочей ошибки OAuth", () => {
+    searchParams = new URLSearchParams("error=AccessDenied");
+    render(<LoginForm google />);
+
+    expect(screen.getByRole("alert").textContent).toBe("Не удалось войти. Попробуйте ещё раз.");
+  });
+
+  it("после ошибки отправки формы скрывает ошибку из URL — остаётся один alert", async () => {
+    searchParams = new URLSearchParams("error=OAuthAccountNotLinked");
+    loginUser.mockResolvedValue({ error: "Неверный email или пароль" });
+    render(<LoginForm google />);
+    await fillAndSubmit();
+
+    await waitFor(() => {
+      const alerts = screen.getAllByRole("alert");
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0].textContent).toBe("Неверный email или пароль");
+    });
   });
 });
 
