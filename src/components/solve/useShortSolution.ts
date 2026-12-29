@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { CubeState } from "@/lib/cube/state";
+import { createShortSolverWorker } from "./shortSolverWorker";
 import {
   ShortSolution,
   ShortSolveRequest,
@@ -38,7 +39,21 @@ export function useShortSolution(state: CubeState | null, active: boolean): Shor
 
     let current = channel.current;
     if (current === null) {
-      const worker = new Worker(new URL("./shortSolver.worker.ts", import.meta.url));
+      let worker: Worker;
+      try {
+        worker = createShortSolverWorker();
+      } catch {
+        // Браузер может запретить создание потока ещё до подписки на события.
+        // Отложенный отказ не должен затереть результат повторного запуска.
+        let cancelled = false;
+        queueMicrotask(() => {
+          if (cancelled) return;
+          setAnswers((known) => known[key]?.kind === "failed"
+            ? known
+            : { ...known, [key]: { kind: "failed" } });
+        });
+        return () => { cancelled = true; };
+      }
       const opened: Channel = { worker, asked: new Map(), answered: new Set(), nextId: 1 };
 
       worker.onmessage = (event: MessageEvent<ShortSolveResponse>) => {
@@ -48,15 +63,21 @@ export function useShortSolution(state: CubeState | null, active: boolean): Shor
         opened.answered.add(askedKey);
         setAnswers((known) => ({ ...known, [askedKey]: toShortSolution(event.data) }));
       };
-      // Поток не загрузился или упал: всё, чего ждали, — отказ, а не вечное «ищу».
-      worker.onerror = () => {
+      // При messageerror неизвестен номер запроса. Как и при падении потока,
+      // завершаем все ожидающие запросы и даём следующему открыть новый канал.
+      const failPending = () => {
+        if (channel.current !== opened) return;
         const waiting = [...opened.asked.values()];
         opened.asked.clear();
         setAnswers((known) => ({
           ...known,
           ...Object.fromEntries(waiting.map((waited) => [waited, { kind: "failed" } as const])),
         }));
+        worker.terminate();
+        channel.current = null;
       };
+      worker.onerror = failPending;
+      worker.onmessageerror = failPending;
 
       channel.current = opened;
       current = opened;
