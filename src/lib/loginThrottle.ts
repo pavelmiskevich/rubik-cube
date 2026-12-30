@@ -1,4 +1,5 @@
 import { checkLimit, recordFailure, resetLimit } from "@/lib/rate-limit";
+import { LOGIN_RATE_LIMITED } from "@/lib/credentialLimits";
 
 /*
   Ограничение входа по паролю (#101). Считаются только неудачи — верный
@@ -23,8 +24,12 @@ export const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 export const LOGIN_FAILURES_PER_ACCOUNT = 5;
 export const LOGIN_FAILURES_PER_IP = 50;
 
-/** Код отказа по лимиту — его видит форма и адрес перенаправления библиотеки. */
-export const LOGIN_RATE_LIMITED = "rate_limited";
+/**
+ * Код отказа по лимиту — его видит форма и адрес перенаправления библиотеки.
+ * Сама константа с #213 переехала в клиент-безопасный credentialLimits: её
+ * читает и форма входа; реэкспорт сохраняет прежние импорты.
+ */
+export { LOGIN_RATE_LIMITED };
 
 const accountKey = (ip: string, email: string) => `login:${ip}:${email}`;
 const ipKey = (ip: string) => `login:${ip}`;
