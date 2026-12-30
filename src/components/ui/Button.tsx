@@ -1,4 +1,5 @@
-import type { ButtonHTMLAttributes } from "react";
+import type { ButtonHTMLAttributes, ComponentProps } from "react";
+import Link from "next/link";
 
 type Variant = "primary" | "secondary" | "ghost" | "danger";
 
@@ -11,20 +12,15 @@ const VARIANTS: Record<Variant, string> = {
 };
 
 /*
-  Общая база вида кнопки: <button> использует её как есть, BUTTON_LINK_CLASSES
-  ниже строит на ней вид ссылки. Вынесена из className без изменений.
+  Кнопочный стиль живёт здесь, одной строкой, чтобы его могла надеть и ссылка.
+  Кнопку внутри ссылки носить нельзя: вложенный control даёт двойной таб-стоп
+  и двойную роль у скринридера (#129, WCAG 4.1.2 nested-interactive). Где
+  кнопка ведёт на страницу — LinkButton: тот же вид, но один элемент в дереве.
+  disabled-состояния достаются только <button>: ссылке они не грозиют.
 */
-const BASE_CLASSES =
-  "inline-flex items-center justify-center rounded-control px-4 py-2 text-sm font-semibold transition-opacity";
-const DISABLED_CLASSES =
-  "disabled:cursor-not-allowed disabled:bg-surface-2 disabled:text-muted disabled:hover:opacity-100";
-
-/**
- * Ссылка под главную кнопку: стилизовать <a> этими классами, а не вкладывать
- * <Button> внутрь <a> — вложенный <button> ломает HTML и WCAG 4.1.2: двойной
- * таб-стоп и непонятная роль для скринридера (#185).
- */
-export const BUTTON_LINK_CLASSES = `${BASE_CLASSES} ${VARIANTS.primary}`;
+export function buttonClassName(variant: Variant = "primary", className = ""): string {
+  return `inline-flex items-center justify-center rounded-control px-4 py-2 text-sm font-semibold transition-opacity disabled:cursor-not-allowed disabled:bg-surface-2 disabled:text-muted disabled:hover:opacity-100 ${VARIANTS[variant]} ${className}`;
+}
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: Variant;
@@ -43,8 +39,20 @@ export default function Button({
         непрожимаемой кнопки ровно неверный сигнал. Вариант disabled: перебивает
         заливку варианта по специфичности (класс + псевдокласс).
       */
-      className={`${BASE_CLASSES} ${DISABLED_CLASSES} ${VARIANTS[variant]} ${className}`}
+      className={buttonClassName(variant, className)}
       {...rest}
     />
   );
+}
+
+export type LinkButtonProps = ComponentProps<typeof Link> & { variant?: Variant };
+
+/*
+  Ссылка в обличье кнопки (#129): next/link с классами Button. Переход —
+  навигация, у неё должен быть один таб-стоп и одна роль — ссылка; вид при
+  этом не отличается от Button того же варианта.
+*/
+export function LinkButton({ variant = "primary", ...props }: LinkButtonProps) {
+  const { className = "", ...rest } = props;
+  return <Link {...rest} className={buttonClassName(variant, className)} />;
 }

@@ -10,6 +10,9 @@
   при успешном нуле — оставляет приглашение на первую тренировку. Тем же
   приёмом отделяется сбой чтения уроков: при ?lesson= он не подменяется
   «всеми сборками», а повтор повсюду сохраняет урок из адреса.
+
+  Второй блок (#129): призывы «Войти» и «Начать тренировку» — стилизованные
+  ссылки (`LinkButton`), без вложенного `<button>` внутри `<a>` (WCAG 4.1.2).
 */
 
 import { render, screen } from "@testing-library/react";
@@ -34,11 +37,15 @@ jest.mock("@/components/dashboard/StatisticsDashboard", () => ({
   __esModule: true,
   default: () => <div data-testid="statistics-dashboard" />,
 }));
+jest.mock("@/components/dashboard/LessonFilter", () => ({
+  __esModule: true,
+  default: () => null,
+}));
 
 import StatsPage from "./page";
 
 async function renderPage(lesson?: string) {
-  render(await StatsPage({ searchParams: Promise.resolve(lesson ? { lesson } : {}) }));
+  return render(await StatsPage({ searchParams: Promise.resolve(lesson ? { lesson } : {}) }));
 }
 
 describe("/stats: сбой чтения истории — не пустая история (#185)", () => {
@@ -147,5 +154,38 @@ describe("/stats: сбой чтения истории — не пустая и�
     expect(screen.getByTestId("statistics-dashboard")).toBeTruthy();
     expect(screen.queryByText("Пока ни одной сборки")).toBeNull();
     expect(screen.queryByText("История временно недоступна")).toBeNull();
+  });
+});
+
+describe("Статистика: призывы — стилизованные ссылки, не кнопки в ссылках (#129)", () => {
+  beforeEach(() => {
+    auth.mockReset();
+    getSolveLessonSlugsForUser.mockReset();
+    getSolvesForUser.mockReset();
+    getSolveSummaryForUser.mockReset();
+  });
+
+  it("гостю — «Войти» ссылкой-кнопкой без вложенного button", async () => {
+    auth.mockResolvedValue(null);
+
+    const { container } = await renderPage();
+
+    const login = screen.getByRole("link", { name: "Войти" });
+    expect(login.getAttribute("href")).toBe("/login");
+    expect(login.className).toContain("rounded-control");
+    expect(container.querySelector("a button")).toBeNull();
+  });
+
+  it("вошедшему без сборок — «Начать тренировку» ссылкой-кнопкой без вложенного button", async () => {
+    auth.mockResolvedValue({ user: { id: "u1" } });
+    getSolveLessonSlugsForUser.mockResolvedValue([]);
+    getSolvesForUser.mockResolvedValue([]);
+
+    const { container } = await renderPage();
+
+    const timer = screen.getByRole("link", { name: "Начать тренировку" });
+    expect(timer.getAttribute("href")).toBe("/timer");
+    expect(timer.className).toContain("rounded-control");
+    expect(container.querySelector("a button")).toBeNull();
   });
 });

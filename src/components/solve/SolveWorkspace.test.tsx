@@ -171,7 +171,7 @@ describe("SolveWorkspace: ввод", () => {
 describe("SolveWorkspace: вердикт", () => {
   it("«Заполнить как собранный» — все цвета по девять, кубик уже собран", async () => {
     const user = userEvent.setup();
-    render(<SolveWorkspace />);
+    const { container } = render(<SolveWorkspace />);
 
     await user.click(screen.getByRole("button", { name: "Заполнить как собранный" }));
 
@@ -179,7 +179,16 @@ describe("SolveWorkspace: вердикт", () => {
       expect(count(name)).toBe("9/9");
     }
     expect(screen.getByRole("heading", { name: "Этот кубик уже собран" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "К урокам" }).getAttribute("href")).toBe("/learn");
+
+    /*
+      «К урокам» (#129): ссылка-кнопка без вложенного `<button>` — тот же
+      кнопочный вид, но один таб-стоп и одна роль.
+    */
+    const lessons = screen.getByRole("link", { name: "К урокам" });
+    expect(lessons.getAttribute("href")).toBe("/learn");
+    expect(lessons.className).toContain("rounded-control");
+    expect(lessons.querySelector("button")).toBeNull();
+    expect(container.querySelector("a button")).toBeNull();
   });
 
   it("перевёрнутое ребро: такого кубика быть не может, наклейки обведены", async () => {
