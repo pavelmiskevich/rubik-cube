@@ -49,10 +49,16 @@ export default function ScrambleDisplay({
       >
         {scramble || "Генерация..."}
       </div>
+      {/*
+        Мышь фокуса кнопке не отдаёт — как в LastSolveActions: клик по «Новый
+        скрамбл» не должен потом отбирать пробел у таймера (#129). С клавиатуры
+        (Tab) кнопка нажимается пробелом как обычно.
+      */}
       <Button
         type="button"
         variant="secondary"
         onClick={regenerate}
+        onMouseDown={(event) => event.preventDefault()}
         data-testid="new-scramble"
       >
         Новый скрамбл
