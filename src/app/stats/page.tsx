@@ -1,4 +1,3 @@
-import Link from "next/link";
 import { auth } from "@/auth";
 import { selectedStatsLesson, statsLessonOptions } from "@/lib/practiceLesson";
 import {
@@ -8,7 +7,7 @@ import {
 } from "@/lib/solves";
 import LessonFilter from "@/components/dashboard/LessonFilter";
 import StatisticsDashboard from "@/components/dashboard/StatisticsDashboard";
-import Button from "@/components/ui/Button";
+import { LinkButton } from "@/components/ui/Button";
 import EmptyState from "@/components/ui/EmptyState";
 
 export const metadata = {
@@ -34,11 +33,7 @@ export default async function StatsPage({
       <EmptyState
         title="Статистика появится после входа"
         description="Сборки сохраняются в аккаунт, поэтому средние считаются только для вошедших."
-        action={
-          <Link href="/login">
-            <Button>Войти</Button>
-          </Link>
-        }
+        action={<LinkButton href="/login">Войти</LinkButton>}
       />
     );
   }
@@ -61,11 +56,7 @@ export default async function StatsPage({
       <EmptyState
         title="Пока ни одной сборки"
         description="Засеките первую сборку на рабочем экране — средние начнут считаться сами."
-        action={
-          <Link href="/timer">
-            <Button>Начать тренировку</Button>
-          </Link>
-        }
+        action={<LinkButton href="/timer">Начать тренировку</LinkButton>}
       />
     );
   }

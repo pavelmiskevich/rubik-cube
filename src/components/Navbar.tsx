@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useSession, signOut } from "next-auth/react";
 import ThemeToggle from "./ThemeToggle";
-import Button from "./ui/Button";
+import { LinkButton } from "./ui/Button";
 
 /*
   Подписи повторяют заголовки самих разделов. Слово «Тренировка» из спеки в
@@ -172,9 +172,7 @@ export default function Navbar() {
               <Link href="/login" className="text-muted hover:text-text">
                 Войти
               </Link>
-              <Link href="/register">
-                <Button>Регистрация</Button>
-              </Link>
+              <LinkButton href="/register">Регистрация</LinkButton>
             </>
           )}
           <ThemeToggle />
