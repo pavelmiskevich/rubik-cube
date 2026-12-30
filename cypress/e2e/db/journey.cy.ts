@@ -26,11 +26,16 @@ function formatSeconds(ms: number): string {
 
 /**
  * Ao5 по правилам WCA, посчитанное здесь заново, а не взятое из statistics.ts:
- * последние пять, без лучшей и худшей, среднее трёх, округление до сотых.
+ * последние пять попыток, каждая усечена до сотых (9f1), без лучшей и худшей,
+ * среднее трёх округляется до сотых (9f1). Сборки e2e короче десяти минут,
+ * поэтому секундная точность здесь не наступает.
  */
 function ao5(timesMs: number[]): string {
-  const window = timesMs.slice(-5).sort((a, b) => a - b);
-  const mean = (window[1] + window[2] + window[3]) / 3;
+  const recorded = timesMs
+    .slice(-5)
+    .map((ms) => Math.floor(ms / 10) * 10)
+    .sort((a, b) => a - b);
+  const mean = (recorded[1] + recorded[2] + recorded[3]) / 3;
   return formatSeconds(Math.round(mean / 10) * 10);
 }
 
