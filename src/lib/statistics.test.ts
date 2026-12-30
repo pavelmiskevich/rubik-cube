@@ -1,4 +1,4 @@
-import { calculateAo5, calculateAo12, calculateAverage, DNF } from "./statistics";
+import { calculateAo5, calculateAo12, calculateAverage, DNF, effectiveTime, recordedTimeMs } from "./statistics";
 import { formatSolveTime } from "./format";
 
 const times = (...values: number[]) => values.map((timeMs) => ({ timeMs }));
@@ -78,11 +78,53 @@ describe("calculateAverage", () => {
     expect(calculateAo12(solves)).toBe(DNF);
   });
 
-  it("rounds to the nearest centisecond, as WCA 9f2 requires", () => {
-    // (10001 + 10002 + 10004) / 3 = 10002.33 -> 10000
-    expect(calculateAo5(times(1, 10001, 10002, 10004, 99999))).toBe(10000);
-    // (10005 + 10006 + 10007) / 3 = 10006 -> 10010
-    expect(calculateAo5(times(1, 10005, 10006, 10007, 99999))).toBe(10010);
+  it("rounds the mean to the nearest hundredth, as WCA 9f1 requires", () => {
+    // Записанные 10.00 / 10.01 / 10.01 -> среднее 10.0067 -> 10.01.
+    expect(calculateAo5(times(1, 10_000, 10_010, 10_010, 99_999))).toBe(10_010);
+    // Записанные 10.00 / 10.00 / 10.01 -> среднее 10.0033 -> 10.00.
+    expect(calculateAo5(times(1, 10_000, 10_000, 10_010, 99_999))).toBe(10_000);
+  });
+});
+
+describe("записанный результат и точность среднего (WCA 9f1/9f2, #179)", () => {
+  it("усекает результат до сотых, пока он короче десяти минут", () => {
+    expect(recordedTimeMs(10_009)).toBe(10_000);
+    expect(recordedTimeMs(10_019)).toBe(10_010);
+    expect(recordedTimeMs(599_999)).toBe(599_990);
+  });
+
+  it("усекает результат до секунд, когда он десять минут и больше", () => {
+    expect(recordedTimeMs(600_000)).toBe(600_000);
+    expect(recordedTimeMs(600_009)).toBe(600_000);
+    expect(recordedTimeMs(661_590)).toBe(661_000);
+  });
+
+  it("пять показанных 10.00 дают Ao5 10.00, а не 10.01", () => {
+    // Сырых миллисекунд в среднем нет: попытка считается записанным значением
+    // (9f1) — ровно тем, что человек видит на экране.
+    const ao5 = calculateAo5(times(10_009, 10_009, 10_009, 10_009, 10_009));
+    expect(ao5).toBe(10_000);
+    expect(formatSolveTime(ao5)).toBe("10.00");
+  });
+
+  it("штраф +2 ложится на сырое время, итог усекается по своей точности", () => {
+    expect(effectiveTime({ timeMs: 10_009, isPlusTwo: true })).toBe(12_000);
+    // 9:59.995 + 2 = 10:01.995 — результат стал десятью минутами и больше,
+    // значит записывается в секундах (9f2).
+    expect(effectiveTime({ timeMs: 599_995, isPlusTwo: true })).toBe(601_000);
+  });
+
+  it("среднее от десяти минут округляется до секунд (9f2)", () => {
+    // 599.50 / 601.00 / 601.00 -> среднее 600.50 -> X.50 идёт вверх, в X+1.
+    expect(calculateAo5(times(100, 599_500, 601_000, 601_000, 700_000))).toBe(601_000);
+    // 599.49 / 601.00 / 601.00 -> среднее 600.497 -> X.49 идёт вниз, в X.
+    expect(calculateAo5(times(100, 599_490, 601_000, 601_000, 700_000))).toBe(600_000);
+  });
+
+  it("точность среднего выбирается по среднему, а не по длиннейшей попытке", () => {
+    // После отсечения в окне остаются 10.00 / 600.00 / 600.00, среднее
+    // 403.33 с — меньше десяти минут, значит сотые.
+    expect(calculateAo5(times(10_000, 10_000, 600_050, 600_060, 600_070))).toBe(403_330);
   });
 });
 
@@ -94,7 +136,14 @@ describe("formatSolveTime", () => {
 
   it("formats times over a minute with the minute component", () => {
     expect(formatSolveTime(75340)).toBe("1:15.34");
-    expect(formatSolveTime(605000)).toBe("10:05.00");
+    expect(formatSolveTime(599_999)).toBe("9:59.99");
+  });
+
+  it("от десяти минут сотые пропадают: WCA 9f2 пишет результат в секундах", () => {
+    expect(formatSolveTime(600_000)).toBe("10:00");
+    expect(formatSolveTime(605_000)).toBe("10:05");
+    expect(formatSolveTime(659_999)).toBe("10:59");
+    expect(formatSolveTime(3_600_000)).toBe("60:00");
   });
 
   it("renders DNF and missing values", () => {

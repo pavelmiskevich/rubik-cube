@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { saveSolve } from "@/actions/timer";
 import { formatSolveTime } from "@/lib/format";
+import { recordedTimeMs } from "@/lib/statistics";
 import type { TimerState } from "./workspaceState";
 
 /*
@@ -146,18 +147,29 @@ export default function SmartTimer({
     }
 
     const elapsed = performance.now() - startTimeRef.current;
+    // WCA 9f1: в историю и в базу уходит записанный результат — усечённый до
+    // точности, ровно тот, что показывает экран. Math.round отдавал 10_010,
+    // когда на экране ещё стояло 10.00 (#179).
+    const recorded = recordedTimeMs(elapsed);
     setState("STOPPED");
     updateDisplay(elapsed);
 
+    // Касание короче сотой — не результат: saveSolve по этой же причине
+    // отклоняет recorded <= 0 как «случайное касание» (#179). Отсечка стоит
+    // ПОСЛЕ setState/updateDisplay — экран человек уже видел, 0.00 и STOPPED
+    // остаются, — но ДО номера замера, истории и базы, чтобы фиктивная
+    // 0.00 не портила живые Ao5/Ao12 и не красила сохранение.
+    if (recorded <= 0) return;
+
     // До проверки canSave: живые средние нужны и тому, кто не вошёл.
     const attempt = ++attemptRef.current;
-    onSolveRef.current?.(Math.round(elapsed), attempt);
+    onSolveRef.current?.(recorded, attempt);
 
     if (!canSave) return;
 
     // A failed write used to disappear into console.error, leaving the solve
     // silently unrecorded while the UI showed a finished time.
-    saveSolve(Math.round(elapsed), scrambleRef.current, lessonSlugRef.current).then(
+    saveSolve(recorded, scrambleRef.current, lessonSlugRef.current).then(
       (result) => {
         if (result.success) {
           // Успех снимает сообщение, только если оно про эту сборку: поздний
@@ -186,7 +198,20 @@ export default function SmartTimer({
   }, [setState, updateDisplay]);
 
   useEffect(() => {
+    /*
+      Пробел — штатный способ нажать кнопку или открыть ссылку. Слушатели висят
+      на окне и видят каждую клавишу, поэтому здесь отказываемся от события,
+      когда его цель — интерактивный элемент: фокус на «Новом скрамбле»,
+      переключателе темы или «Выйти» означает, что пробел принадлежит кнопке,
+      а не таймеру (#129). Отказ полный, без preventDefault: иначе кнопка ещё
+      и не нажималась бы.
+    */
+    const forAnotherControl = (event: KeyboardEvent) =>
+      event.target instanceof Element &&
+      event.target.closest("a[href], button, input, select, textarea, [role='button'], [contenteditable='true']") !== null;
+
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (forAnotherControl(event)) return;
       const space = event.code === "Space";
       const modified = event.ctrlKey || event.altKey || event.metaKey || event.shiftKey;
       const canArmState = stateRef.current === "IDLE" || stateRef.current === "STOPPED";
@@ -218,7 +243,10 @@ export default function SmartTimer({
     };
 
     const handleKeyUp = (event: KeyboardEvent) => {
+      // Удаляем клавишу до проверки цели, чтобы отпускание на другом элементе
+      // не оставило её застрявшей в pressedKeysRef.
       pressedKeysRef.current.delete(event.code);
+      if (forAnotherControl(event)) return;
       if (stateRef.current === "READY" && event.code === "Space") {
         startTimer();
       } else if (stateRef.current === "STOPPED") {

@@ -12,6 +12,7 @@ import {
   maxSolvesPerUser,
   tooFrequent,
 } from "@/lib/saveLimits";
+import { recordedTimeMs } from "@/lib/statistics";
 
 const DEFAULT_SESSION_NAME = "Main 3x3";
 
@@ -50,17 +51,26 @@ export async function saveSolve(
     return { success: false, error: "Войдите, чтобы сохранять результаты" };
   }
 
-  // Конечность и потолок — по исходному значению: Math.round бросает
-  // TypeError на BigInt, а доля миллисекунды сверх часового потолка
-  // округлялась вниз и проходила проверку (#223).
-  if (!Number.isFinite(timeMs) || timeMs > MAX_SOLVE_MS) {
+  // Конечность, тип и потолок — по исходному значению: операции округления и
+  // усечения падают на BigInt, а доля миллисекунды сверх часового потолка
+  // не должна проходить проверку (#223).
+  if (typeof timeMs !== "number" || !Number.isFinite(timeMs) || timeMs <= 0 || timeMs > MAX_SOLVE_MS) {
     return { success: false, error: "Некорректное время сборки" };
   }
-  // Округляем до проверки нуля: иначе дробное из (0, 0.5) проходит валидацию,
-  // округляется до 0 мс и навсегда портит «Лучшую» сборку (#223).
-  const roundedMs = Math.round(timeMs);
-  if (roundedMs <= 0) {
+
+  // WCA 9f1/9f2: в базу ложится записанный результат — усечённый до точности.
+  // Короче сотой — случайное касание, а не результат (#179, #223).
+  const recorded = recordedTimeMs(timeMs);
+  if (recorded <= 0 || recorded > MAX_SOLVE_MS) {
     return { success: false, error: "Некорректное время сборки" };
+  }
+
+  // Скрамбл — строка: число или массив рухнут ниже на `scramble.slice`,
+  // и ответ был бы общий «Не удалось сохранить» (#142). Проверка стоит рядом
+  // с проверкой времени — до лимитов частоты и до базы: мусорный вызов не
+  // должен тратить ни то, ни другое.
+  if (typeof scramble !== "string") {
+    return { success: false, error: "Некорректный скрамбл" };
   }
 
   // Лимиты частоты — по пользователю (#126): без них вошедший человек
@@ -87,7 +97,7 @@ export async function saveSolve(
 
     ({ id } = await prisma.solve.create({
       data: {
-        timeMs: roundedMs,
+        timeMs: recorded,
         scramble: scramble.slice(0, MAX_SCRAMBLE_LENGTH),
         trainingSessionId: userId,
         lessonSlug: solveLessonSlug(lessonSlug),

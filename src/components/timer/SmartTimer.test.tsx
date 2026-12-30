@@ -81,6 +81,91 @@ describe("SmartTimer: клавиатура", () => {
     expect(state()).toBe("IDLE");
   });
 
+  /*
+    Пробел — штатный способ нажать кнопку. Пока обработчик таймера висит на
+    окне и слушает все клавиши, пробел на сфокусированной кнопке ещё и взводит
+    замер (#129). Кнопка «Новый скрамбл», переключатель темы, «Выйти» — всё,
+    до чего дотянулся фокус, должно оставаться только кнопкой.
+  */
+  it("пробел на кнопке не взводит таймер и нажимает саму кнопку", async () => {
+    const pressed = jest.fn();
+    render(
+      <>
+        <SmartTimer />
+        <button type="button" onClick={pressed}>
+          Новый скрамбл
+        </button>
+      </>
+    );
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Новый скрамбл" }));
+    expect(pressed).toHaveBeenCalledTimes(1);
+
+    await user.keyboard("[Space>]");
+    expect(state()).toBe("IDLE");
+    await user.keyboard("[/Space]");
+    expect(state()).toBe("IDLE");
+    // Пробел принадлежит кнопке: она нажата, а таймер не при чём.
+    expect(pressed).toHaveBeenCalledTimes(2);
+  });
+
+  it("пробел на ссылке не взводит таймер", async () => {
+    render(
+      <>
+        <SmartTimer />
+        {/* Голый <a> — стенд для любого фокусируемого <Link>; в jsdom нет
+            роутера Next, а важен сам элемент a[href] под пробелом. */}
+        {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
+        <a href="/learn">К курсу</a>
+      </>
+    );
+
+    const user = userEvent.setup();
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole("link", { name: "К курсу" }));
+
+    await user.keyboard("[Space>][/Space]");
+    expect(state()).toBe("IDLE");
+  });
+
+  it("пробел на кнопке не трогает идущий и остановленный замер", async () => {
+    render(
+      <>
+        <SmartTimer />
+        <button type="button">Выйти</button>
+      </>
+    );
+
+    fireEvent.pointerDown(timer());
+    fireEvent.pointerUp(timer());
+    expect(state()).toBe("RUNNING");
+
+    /*
+      Фокус на кнопке без клавиш — так он и появляется в жизни: кликом.
+      Tab для фокуса здесь не годится: он сам клавиша, а идущий замер любая
+      клавиша останавливает — это правило машины состояний, не дефект.
+    */
+    const button = screen.getByRole("button", { name: "Выйти" });
+    button.focus();
+
+    const user = userEvent.setup();
+    await user.keyboard("[Space>][/Space]");
+    // Идущий замер не остановлен чужим пробелом.
+    expect(state()).toBe("RUNNING");
+
+    // Остановим сами: клавиша вне кнопки (как если фокус был на странице).
+    now += 4_000;
+    fireEvent.keyDown(window, { code: "Space", key: " " });
+    expect(state()).toBe("STOPPED");
+
+    // Пробел на кнопке не гасит остановленный результат: отпускание,
+    // которое обычно возвращает STOPPED в IDLE, здесь тоже чужое.
+    await user.keyboard("[Space>]");
+    await user.keyboard("[/Space]");
+    expect(state()).toBe("STOPPED");
+  });
+
   it("автоповтор зажатого пробела не взводит таймер заново", async () => {
     const user = userEvent.setup();
     render(<SmartTimer />);
@@ -241,8 +326,36 @@ describe("SmartTimer: сохранение", () => {
     await flush();
 
     expect(saveSolveMock).toHaveBeenCalledTimes(1);
-    expect(saveSolveMock).toHaveBeenCalledWith(9876, "R U R' U'", "pairs");
+    // 9f1: записанный результат — усечённый до сотых (9.87), а не округлённый.
+    expect(saveSolveMock).toHaveBeenCalledWith(9_870, "R U R' U'", "pairs");
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("экран, история и средние видят одно время: 10 009,8 мс — это 10.00 (#179)", async () => {
+    // Math.round отдавал в историю 10_010, пока экран всё ещё показывал 10.00.
+    const user = userEvent.setup();
+    const onSolve = jest.fn();
+    render(<SmartTimer onSolve={onSolve} />);
+
+    await solveWithSpace(user, 10_009.8);
+    await flush();
+
+    expect(shown()).toBe("10.00");
+    expect(onSolve.mock.calls).toEqual([[10_000, 1]]);
+    expect(saveSolveMock).toHaveBeenCalledWith(10_000, "", undefined);
+  });
+
+  it("сборка от десяти минут записывается в секундах (9f2)", async () => {
+    const user = userEvent.setup();
+    const onSolve = jest.fn();
+    render(<SmartTimer onSolve={onSolve} />);
+
+    await solveWithSpace(user, 612_345.9);
+    await flush();
+
+    expect(shown()).toBe("10:12");
+    expect(onSolve.mock.calls).toEqual([[612_000, 1]]);
+    expect(saveSolveMock).toHaveBeenCalledWith(612_000, "", undefined);
   });
 
   it("сообщает идентификатор записанной сборки вместе с номером её замера (#122)", async () => {
@@ -451,6 +564,8 @@ describe("SmartTimer: остановка тапом в любой точке о�
 
     fireEvent.pointerDown(timer());
     fireEvent.pointerUp(timer());
+    // #179 отсекает касания короче сотой секунды — даём реальную длительность.
+    now += 1_000;
     fireEvent.pointerDown(timer());
     expect(state()).toBe("STOPPED");
     expect(onSolve).toHaveBeenCalledTimes(1);
@@ -599,5 +714,44 @@ describe("SmartTimer: отказ привязан к попытке (#207)", () 
     expect(screen.getByRole("alert").textContent).toBe(
       "Не записана сборка №2: Сервер недоступен"
     );
+  });
+});
+
+/*
+  #179: saveSolve отклоняет recorded <= 0 как «случайное касание, а не
+  результат», но локальная история жила без этой проверки: касание короче
+  сотой добавляло фиктивную 0.00 в живые Ao5/Ao12 и красило сохранение.
+*/
+describe("SmartTimer: касание короче сотой — не сборка (#179)", () => {
+  it("замер < 10 мс остаётся на экране как 0.00, но не уходит в историю и в базу", async () => {
+    const onSolve = jest.fn();
+    render(<SmartTimer onSolve={onSolve} />);
+
+    fireEvent.pointerDown(timer());
+    fireEvent.pointerUp(timer());
+    expect(state()).toBe("RUNNING");
+
+    now += 4.5; // случайное двойное нажатие: меньше сотой
+    fireEvent.pointerDown(timer());
+    // Показ и переход в STOPPED сохраняются — человек видел этот экран.
+    expect(state()).toBe("STOPPED");
+    expect(shown()).toBe("0.00");
+
+    fireEvent.pointerUp(timer());
+    await flush();
+
+    expect(onSolve).not.toHaveBeenCalled();
+    expect(saveSolveMock).not.toHaveBeenCalled();
+
+    // Номер замера не потрачен: следующая настоящая сборка идёт первой.
+    fireEvent.pointerDown(timer());
+    fireEvent.pointerUp(timer());
+    now += 5_000;
+    fireEvent.pointerDown(timer());
+    await flush();
+
+    expect(onSolve.mock.calls).toEqual([[5000, 1]]);
+    expect(saveSolveMock).toHaveBeenCalledTimes(1);
+    expect(saveSolveMock).toHaveBeenCalledWith(5000, "", undefined);
   });
 });
