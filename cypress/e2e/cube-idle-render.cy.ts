@@ -73,13 +73,14 @@ describe("3D-куб в покое", () => {
   const draws = (win: Cypress.AUTWindow) => (win as unknown as DrawCountingWindow).__draws;
 
   /*
-   * Прирост счётчика от нуля `start` до тишины: считаем, пока 900 мс подряд
-   * не приходит ни одного вызова отрисовки (кадры поворота идут каждые
-   * 16–200 мс — тишина раньше времени не наступит), но не дольше 12 с.
-   * Фиксированный wait сюда не годится: цена кадра на программном WebGL
-   * непредсказуема, а фиксированное окно резало бы зелёный прогон на CI.
+   * Прирост счётчика от нуля `start` до тишины: считаем, пока 2000 мс подряд
+   * не приходит ни одного вызова отрисовки, но не дольше 20 с. В скрытом окне
+   * Electron на CI фоновые `setTimeout` троттлятся до ~1000 мс, а кадр
+   * программного WebGL занимает сотни миллисекунд — прежнее окно 900 мс
+   * срабатывало раньше последнего кадра поворота (#280). Фиксированный wait
+   * сюда не годится: цена кадра на программном WebGL непредсказуема.
    */
-  const quietDelta = (win: Cypress.AUTWindow, start: number, quietMs = 900, timeoutMs = 12000) => {
+  const quietDelta = (win: Cypress.AUTWindow, start: number, quietMs = 2000, timeoutMs = 20000) => {
     let last = start;
     let lastChange = Date.now();
     const deadline = Date.now() + timeoutMs;
