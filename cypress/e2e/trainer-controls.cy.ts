@@ -12,7 +12,21 @@
  * собирается — разбор скрамбла закрыт юнит-тестами движка и компонентными
  * тестами доски.
  */
+/**
+ * Подмена requestAnimationFrame для прогона в скрытом окне браузера на CI:
+ * без неё браузер троттлит кадры до ~1 Гц, и 20-ходовой скрамбл (~27 четвертей)
+ * не успевает доиграться за разумный таймаут. Гоняем rAF таймером на 16 мс,
+ * как в cypress/e2e/cube-idle-render.cy.ts.
+ */
+function driveAnimation(win: Cypress.AUTWindow) {
+  win.requestAnimationFrame = ((cb: FrameRequestCallback) =>
+    win.setTimeout(() => cb(win.performance.now()), 16)) as typeof win.requestAnimationFrame;
+  win.cancelAnimationFrame = ((id: number) => win.clearTimeout(id)) as typeof win.cancelAnimationFrame;
+}
+
 describe("Тренажёр: скрамбл, ходы и сброс кнопками", () => {
+  before(() => Cypress.on("window:before:load", driveAnimation));
+  after(() => Cypress.off("window:before:load", driveAnimation));
   const movesLine = () => cy.get('[data-testid="trainer-moves"]');
   const scrambleLine = () => cy.get('[data-testid="trainer-scramble"]');
   const status = () => cy.get('[role="status"]');
@@ -63,7 +77,7 @@ describe("Тренажёр: скрамбл, ходы и сброс кнопка�
 
       // Отыгрыш идёт вслух: строка ходов догоняет скрамбл по мере поворотов
       // и в конце равна ему — сыграно ровно то, что показано.
-      cy.get('[data-testid="trainer-moves"]', { timeout: 20000 }).should("have.text", notation);
+      cy.get('[data-testid="trainer-moves"]', { timeout: 45000 }).should("have.text", notation);
     });
     status().should("not.contain.text", "Куб собран!");
 
