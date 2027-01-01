@@ -12,7 +12,7 @@
 | #2 | Авторизация: email/пароль и Google | `src/auth.ts`, `src/actions/auth.ts`, `src/lib/rate-limit.ts`, `src/lib/loginThrottle.ts` |
 | #3 | 3D-тренажёр | `src/components/cube/` |
 | #4 | Таймер | `src/components/timer/SmartTimer.tsx`, `src/actions/timer.ts` |
-| #5 | Скрамблер WCA | `src/lib/scrambler.ts` |
+| #5 | Скрамблер WCA: случайное положение, скрамбл — короткое решение в обратном порядке, длина по решению; расчёт в фоновом потоке (#130) | `src/lib/cube/randomStateScrambler.ts`, `src/components/timer/scramble.worker.ts` (`src/lib/scrambler.ts` — учебный генератор случайных ходов) |
 | #6 | Статистика Ao5 / Ao12 | `src/lib/statistics.ts` |
 | #7 | E2E на Cypress | `cypress/e2e/timer.cy.ts` |
 | #8 | CI/CD | `.github/workflows/` |

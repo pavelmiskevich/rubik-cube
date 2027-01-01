@@ -6,7 +6,9 @@ import { practisedLesson } from "@/lib/practiceLesson";
 import { getSolvesForUser } from "@/lib/solves";
 
 export const metadata = {
-  title: "Таймер | RubikPlatform",
+  title: "Таймер",
+  description:
+    "Секундомер со скрэмблами по правилам WCA: старт по отпусканию пробела, Ao5 и Ao12, статистика сборок по урокам.",
 };
 
 export default async function TimerPage({

@@ -9,7 +9,9 @@ import type { ProgressMap } from "@/lib/lessonProgress";
 import { getLessonProgressForUser } from "@/lib/lessonProgressDb";
 
 export const metadata = {
-  title: "Учиться | RubikPlatform",
+  title: "Учиться",
+  description:
+    "Курс от первого поворота до собранного куба — и дальше, к быстрой сборке. Уроки открыты всем, вход не нужен.",
 };
 
 /*
