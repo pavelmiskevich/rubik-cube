@@ -5,6 +5,7 @@ module.exports = {
   // Unit tests live under src/; Cypress specs are driven by `npm run test:e2e`.
   // scripts/qa carries the CommonJS regression for the measurement browser binding.
   roots: ["<rootDir>/src", "<rootDir>/scripts/qa"],
+  setupFiles: ["<rootDir>/jest.setup.js"],
   moduleNameMapper: {
     "^@/(.*)$": "<rootDir>/src/$1",
   },
