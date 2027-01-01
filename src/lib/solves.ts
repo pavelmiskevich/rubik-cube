@@ -46,12 +46,16 @@ function solveWhere(userId: string, filter: SolveFilter) {
  * Последние сборки пользователя в хронологическом порядке — средние читают
  * окно с конца. Из базы берутся свежие, потому что интересен хвост, а не
  * начало истории; ограничение сверху не даёт вытащить всю таблицу разом.
+ *
+ * `null` — база не ответила; пустой массив — сборок действительно нет.
+ * Это разные состояния (#185): сбой страница статистики объясняет
+ * временной недоступностью истории, а не её отсутствием.
  */
 export async function getSolvesForUser(
   userId: string,
   filter: SolveFilter = {},
   limit = 200
-): Promise<SolveEntry[]> {
+): Promise<SolveEntry[] | null> {
   try {
     const rows = await prisma.solve.findMany({
       where: solveWhere(userId, filter),
@@ -61,12 +65,13 @@ export async function getSolvesForUser(
     });
     return toSolveResults(rows).reverse();
   } catch (error) {
-    // База может быть недоступна. До этой задачи рабочий экран не обращался к
-    // ней при отрисовке и работал всегда; ронять его пятисоткой из-за
-    // недоступной истории — хуже, чем показать пустую историю. Тем же приёмом
-    // уже сделан saveSolve: ошибка не проваливается молча, но и не валит экран.
+    // База может быть недоступна. Пятисоткой не валим экран, но и не
+    // притворяемся пустой историей: человек с записями получал приглашение
+    // засечь первую сборку, пока параллельная сводка называла их число
+    // (#185). Тот же приём, что у getSolveSummaryForUser: наружу — отметка
+    // `null`, а решение о словах на экране остаётся за страницей.
     console.error("getSolvesForUser failed", error);
-    return [];
+    return null;
   }
 }
 
@@ -121,8 +126,15 @@ export async function getSolveSummaryForUser(
  * Уроки, по которым у пользователя есть сборки, — каждый один раз, в любом
  * порядке. Порядок и отсев уроков, которых нет в курсе, — забота
  * statsLessonOptions: здесь только то, что лежит в базе.
+ *
+ * `null` — база не ответила; пустой массив — уроков со сборками правда нет
+ * (#185). Страница статистики различает эти состояния: сбой под запрошенным
+ * уроком она показывает временной недоступностью, а не подменяет его
+ * «всеми сборками».
  */
-export async function getSolveLessonSlugsForUser(userId: string): Promise<string[]> {
+export async function getSolveLessonSlugsForUser(
+  userId: string
+): Promise<string[] | null> {
   try {
     // groupBy, а не findMany с distinct: distinct Prisma выполняет в памяти,
     // и в базу ушёл бы запрос всех размеченных сборок человека — с годами
@@ -134,9 +146,10 @@ export async function getSolveLessonSlugsForUser(userId: string): Promise<string
     });
     return rows.flatMap((row) => (row.lessonSlug === null ? [] : [row.lessonSlug]));
   } catch (error) {
-    // Как getSolvesForUser: без выбора урока статистика по всем сборкам всё
-    // равно нужна.
+    // Как getSolvesForUser и getSolveSummaryForUser: сбой не должен
+    // притворяться «уроков нет», иначе страница под молчаливым согласием
+    // человека покажет «все сборки» вместо запрошенного урока (#185).
     console.error("getSolveLessonSlugsForUser failed", error);
-    return [];
+    return null;
   }
 }
