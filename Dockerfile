@@ -15,6 +15,10 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 # Disable telemetry during build
 ENV NEXT_TELEMETRY_DISABLED=1
+# Адрес сайта, зашиваемый в сборку (robots.txt, sitemap.xml, og:*). Непереданный
+# ARG пуст — тогда действует боевой домен по умолчанию из src/lib/site.ts.
+ARG NEXT_PUBLIC_SITE_URL
+ENV NEXT_PUBLIC_SITE_URL=$NEXT_PUBLIC_SITE_URL
 RUN npx prisma generate
 RUN npm run build
 
