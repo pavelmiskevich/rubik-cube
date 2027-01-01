@@ -75,10 +75,12 @@ jobs:
         run: npm test
 
       - name: Coverage
-        # Замер покрытия — отдельным шагом, с shortSolver.test.ts вне замера
-        # (решение владельца в #133): пороги в jest.config.js проверяются на
-        # этом прогоне, и покрытие не может упасть незаметно.
-        run: npm run test:coverage -- --testPathIgnorePatterns='shortSolver\.test\.ts'
+        # Замер покрытия — отдельным шагом, с shortSolver.test.ts и
+        # randomStateScrambler.test.ts вне замера (решение владельца в #133):
+        # randomStateScrambler.test.ts прогоняет shortSolver более 170 раз и
+        # под инструментацией заметно замедляется; пороги в jest.config.js
+        # проверяются на этом прогоне, и покрытие не может упасть незаметно.
+        run: npm run test:coverage -- --testPathIgnorePatterns='(shortSolver|randomStateScrambler)\.test\.ts'
 
       - name: Build
         run: npm run build
