@@ -1,9 +1,17 @@
+import type { Metadata } from "next";
 import { auth } from "@/auth";
 import { redirect } from "next/navigation";
 import Image from "next/image";
 import Card from "@/components/ui/Card";
 import LocalProgressMerge from "@/components/learn/LocalProgressMerge";
 import SignOutButton from "@/components/SignOutButton";
+import { metaNoindex } from "@/lib/site";
+
+/* Личные разделы от индексации закрыты и здесь, и в robots.txt (#128). */
+export const metadata: Metadata = {
+  title: "Профиль",
+  ...metaNoindex(),
+};
 
 export default async function ProfilePage() {
   const session = await auth();

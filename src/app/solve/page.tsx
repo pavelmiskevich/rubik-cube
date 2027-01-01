@@ -2,7 +2,9 @@ import Link from "next/link";
 import SolveWorkspace from "@/components/solve/SolveWorkspace";
 
 export const metadata = {
-  title: "Решить мой кубик | RubikPlatform",
+  title: "Решить мой кубик",
+  description:
+    "Перенесите раскраску кубика на развёртку: платформа проверит, решаем ли он вообще, и подскажет, с чего начать.",
 };
 
 /*
