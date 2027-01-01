@@ -1,5 +1,9 @@
+if ! docker info >/dev/null 2>&1; then
+  echo "Docker is not running. Please start Docker to run gitleaks."
+  exit 1
+fi
 echo "Running gitleaks..."
-MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd):/path" \
-  zricethezav/gitleaks:latest detect --source=/path --redact -v || {
+MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd):/path:ro" \
+  zricethezav/gitleaks:v8.30.1 git /path --redact -v || {
     echo "Secrets detected or gitleaks unavailable"; exit 1;
   }
