@@ -1,7 +1,9 @@
 import TrainerBoard from "@/components/trainer/TrainerBoard";
 
 export const metadata = {
-  title: "3D-тренажёр | RubikPlatform",
+  title: "3D-тренажёр",
+  description:
+    "Куб 3×3 в браузере: вращайте слои мышью или свайпом и отрабатывайте алгоритмы без своего кубика.",
 };
 
 export default function TrainerPage() {
