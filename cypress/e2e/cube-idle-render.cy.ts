@@ -9,6 +9,7 @@
 interface DrawCountingWindow extends Window {
   __draws: number;
   __rafFired: number;
+  __rafPending: number;
   WebGLRenderingContext?: { prototype: object };
   WebGL2RenderingContext?: { prototype: object };
 }
@@ -16,6 +17,7 @@ interface DrawCountingWindow extends Window {
 function countDraws(win: DrawCountingWindow) {
   win.__draws = 0;
   win.__rafFired = 0;
+  win.__rafPending = 0;
   const wrap = (proto?: object) => {
     if (!proto) return;
     for (const name of ["drawArrays", "drawElements", "drawArraysInstanced", "drawElementsInstanced"]) {
@@ -44,12 +46,24 @@ function prepareWindow(win: DrawCountingWindow) {
   countDraws(win);
   if (!driveTurn) return;
   win.__rafFired = 0;
-  win.requestAnimationFrame = ((cb: FrameRequestCallback) =>
-    win.setTimeout(() => {
+  const pending = new Set<number>();
+  win.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+    let id = 0;
+    id = win.setTimeout(() => {
+      pending.delete(id);
+      win.__rafPending = pending.size;
       win.__rafFired += 1;
       cb(win.performance.now());
-    }, 16)) as typeof win.requestAnimationFrame;
-  win.cancelAnimationFrame = ((id: number) => win.clearTimeout(id)) as typeof win.cancelAnimationFrame;
+    }, 16);
+    pending.add(id);
+    win.__rafPending = pending.size;
+    return id;
+  }) as typeof win.requestAnimationFrame;
+  win.cancelAnimationFrame = ((id: number) => {
+    pending.delete(id);
+    win.__rafPending = pending.size;
+    win.clearTimeout(id);
+  }) as typeof win.cancelAnimationFrame;
   const realMatchMedia = win.matchMedia.bind(win);
   win.matchMedia = ((query: string) =>
     query.includes("prefers-reduced-motion")
@@ -74,24 +88,27 @@ describe("3D-куб в покое", () => {
 
   /*
    * Прирост счётчика от нуля `start` до тишины: считаем, пока 2000 мс подряд
-   * не приходит ни одного вызова отрисовки, но не дольше 20 с. В скрытом окне
-   * Electron на CI фоновые `setTimeout` троттлятся до ~1000 мс, а кадр
-   * программного WebGL занимает сотни миллисекунд — прежнее окно 900 мс
-   * срабатывало раньше последнего кадра поворота (#280). Фиксированный wait
-   * сюда не годится: цена кадра на программном WebGL непредсказуема.
+   * не приходит ни одного вызова отрисовки и пуста очередь подменённого rAF
+   * (`__rafPending === 0`), но не дольше 25 с. В скрытом окне браузера на CI
+   * фоновые `setTimeout` троттлятся до ~1000 мс, и финальная цепочка
+   * `animate() -> invalidate() -> loop()` занимает два таймера (~2,0–2,2 с),
+   * поэтому без учёта `__rafPending` ожидание выходило на один кадр раньше,
+   * а последний кадр (+167 вызовов) долетал уже во время проверки покоя (#282).
+   * Жёсткий `timeoutMs` сохраняет отлов утечки рендера в покое.
    */
-  const quietDelta = (win: Cypress.AUTWindow, start: number, quietMs = 2000, timeoutMs = 20000) => {
+  const quietDelta = (win: Cypress.AUTWindow, start: number, quietMs = 2000, timeoutMs = 25000) => {
+    const w = win as unknown as DrawCountingWindow;
     let last = start;
-    let lastChange = Date.now();
+    let lastActivity = Date.now();
     const deadline = Date.now() + timeoutMs;
     const step = (): Cypress.Chainable<number> =>
       cy.wait(300, { log: false }).then(() => {
         const now = draws(win);
-        if (now !== last) {
+        if (now !== last || w.__rafPending > 0) {
           last = now;
-          lastChange = Date.now();
+          lastActivity = Date.now();
         }
-        if (Date.now() - lastChange >= quietMs || Date.now() >= deadline) {
+        if (Date.now() - lastActivity >= quietMs || Date.now() >= deadline) {
           return cy.wrap(now - start, { log: false });
         }
         return step();
@@ -149,12 +166,23 @@ describe("3D-куб в покое", () => {
     cy.get("canvas").should("exist");
     // маленький холст: в CI без GPU цена кадра — это заполнение пикселей
     cy.viewport(500, 400);
+    // запоминаем счётчик до переключения шага: при пересборке куба старый
+    // счётчик уже > 50, и нужно дождаться отрисовки именно нового <Canvas>
+    let beforeStep = 0;
+    cy.window().then((win) => {
+      beforeStep = draws(win);
+    });
+    // шаг 5 («Двойка — пол-оборота»): алгоритм R2 U2 даёт 4 последовательные
+    // четверти при нажатии «Играть» без схлопывания быстрых кликов в busyRef,
+    // и шаг не последний — бейдж «Урок пройден» не сдвигает разметку (#282)
+    cy.contains("button", "Двойка — пол-оборота").click();
+    cy.contains("Ход 0 из 2");
     // поворот вдвое длиннее: больше тиков анимации попадает в окно замера
     cy.contains("button", "0,5×").click();
-    // куб собрался и отрисован: сцена вообще выходила на холст
-    cy.window().should((win) => expect(draws(win)).to.be.greaterThan(50));
+    // куб шага 5 собрался и отрисован: сцена действительно вышла на новый холст
+    cy.window().should((win) => expect(draws(win)).to.be.greaterThan(beforeStep + 50));
     // остаток монтирования, ресайза и расстановки старта пусть догорят
-    cy.wait(2500);
+    cy.window().then((win) => quietDelta(win, draws(win), 2000, 15000));
     // покой до поворота: иначе кадры расстановки исказили бы прирост
     let settled = 0;
     cy.window().then((win) => {
@@ -166,10 +194,10 @@ describe("3D-куб в покое", () => {
     });
 
     /*
-     * Ноль отсчёта — ПЕРЕД первым кликом и одним блоком команд без пауз:
+     * Ноль отсчёта — ПЕРЕД кликом «Играть» и одним блоком команд без пауз:
      * на медленном программном WebGL поворот доиграл бы, пока бежали
-     * ассерты, а послекликальное окно поймало бы только «догар». Пять
-     * полуходов задают суммарно ~3,2 с анимации вперёд-назад.
+     * ассерты, а послекликальное окно поймало бы только «догар». Два двойных
+     * хода (R2 U2) при скорости 0,5× задают ~2,56 с последовательной анимации.
      */
     let start = 0;
     let ticks0 = 0;
@@ -178,13 +206,10 @@ describe("3D-куб в покое", () => {
       start = w.__draws;
       ticks0 = w.__rafFired;
     });
-    cy.contains("button", "Шаг вперёд").click();
-    cy.contains("button", "Шаг назад").click();
-    cy.contains("button", "Шаг вперёд").click();
-    cy.contains("button", "Шаг назад").click();
-    cy.contains("button", "Шаг вперёд").click();
-    // ходы действительно сыграли: счётчик ходов встал на первом
-    cy.contains("Ход 1 из 1");
+    cy.contains("button", "Играть").click();
+    // оба хода действительно сыграли и проигрыватель остановился сам
+    cy.contains("Ход 2 из 2", { timeout: 20000 });
+    cy.contains("button", "Ещё раз");
     cy.window().then((win) => {
       const w = win as unknown as DrawCountingWindow;
       return quietDelta(win, start).then((delta) => {
@@ -192,6 +217,7 @@ describe("3D-куб в покое", () => {
         const canvas = w.document.querySelector("canvas");
         const diag =
           `отрисовок: ${delta}, тиков шима: ${w.__rafFired - ticks0}, ` +
+          `в очереди rAF: ${w.__rafPending}, ` +
           `холст: ${canvas ? `${canvas.width}×${canvas.height}` : "нет"}`;
         expect(delta, `${diag} — ожидалось больше 2200`).to.be.greaterThan(2200);
       });
