@@ -1,6 +1,5 @@
-import Link from "next/link";
 import CubeHero from "@/components/cube/CubeHero";
-import Button from "@/components/ui/Button";
+import { LinkButton } from "@/components/ui/Button";
 import Card from "@/components/ui/Card";
 
 const FEATURES = [
@@ -37,16 +36,12 @@ export default function Home() {
           </p>
           {/* Первым идёт вход для новичка; замер времени — для тех, кто уже умеет. */}
           <div className="flex flex-wrap gap-3">
-            <Link href="/learn" className="inline-block">
-              <Button className="px-6 py-3 text-base">
-                Научиться собирать
-              </Button>
-            </Link>
-            <Link href="/timer" className="inline-block">
-              <Button variant="secondary" className="px-6 py-3 text-base">
-                Начать тренировку
-              </Button>
-            </Link>
+            <LinkButton href="/learn" className="px-6 py-3 text-base">
+              Научиться собирать
+            </LinkButton>
+            <LinkButton href="/timer" variant="secondary" className="px-6 py-3 text-base">
+              Начать тренировку
+            </LinkButton>
           </div>
         </div>
         <CubeHero />

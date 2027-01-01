@@ -75,7 +75,8 @@ describe("saveSolve", () => {
 
     expect(result).toEqual({ success: true, id: "solve-1" });
     expect(written()).toEqual({
-      timeMs: 12_345,
+      // 9f1: 12.345 усекается до сотых — 12.34.
+      timeMs: 12_340,
       scramble: "R U",
       trainingSessionId: "user-1",
       lessonSlug: null,
@@ -87,11 +88,26 @@ describe("saveSolve", () => {
 
     expect(result).toEqual({ success: true, id: "solve-1" });
     expect(written()).toEqual({
-      timeMs: 12_345,
+      // 9f1: в базе записанный результат — усечённый до сотых, а не округлённый.
+      timeMs: 12_340,
       scramble: "R U F",
       trainingSessionId: "user-1",
       lessonSlug: practised.slug,
     });
+  });
+
+  it("пишет время, усечённое до своей точности, а не округлённое (9f1/9f2, #179)", async () => {
+    await saveSolve(10_009.8, "R U");
+    expect(written().timeMs).toBe(10_000);
+    await saveSolve(600_050, "R U");
+    expect(written().timeMs).toBe(600_000);
+  });
+
+  it("короче сотой — случайное касание, а не результат", async () => {
+    const result = await saveSolve(4.5, "R U");
+
+    expect(result.success).toBe(false);
+    expect(create).not.toHaveBeenCalled();
   });
 
   it("несуществующий урок не ломает сохранение и в базу не пишется", async () => {
@@ -120,6 +136,33 @@ describe("saveSolve", () => {
 
     expect(result.success).toBe(false);
     expect(create).not.toHaveBeenCalled();
+  });
+
+  // #142: нестроковый скрамбл — размеченный отказ, а не общий «Не удалось
+  // сохранить», и отказ до лимитов частоты и до обращений к базе.
+  it.each([
+    ["числом", 42 as unknown as string],
+    ["массивом", ["R", "U"] as unknown as string],
+    ["объектом", { text: "R U" } as unknown as string],
+    ["true", true as unknown as string],
+  ])("нестроковый скрамбл (%s) отклоняется внятным отказом до базы", async (_name, garbage) => {
+    const result = await saveSolve(12_345, garbage);
+
+    expect(result).toEqual({ success: false, error: "Некорректный скрамбл" });
+    expect(upsert).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("мусорный скрамбл не расходует лимит частоты (#142)", async () => {
+    for (let i = 0; i < 20; i++) {
+      expect(await saveSolve(12_345, i as unknown as string)).toEqual({
+        success: false,
+        error: "Некорректный скрамбл",
+      });
+    }
+
+    const result = await saveSolve(12_345, "R U");
+    expect(result.success).toBe(true);
   });
 
   it("сборка короче полумиллисекунды отклоняется, а не пишется нулём (#223)", async () => {
