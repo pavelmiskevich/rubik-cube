@@ -77,6 +77,44 @@ function expectSignedOut() {
 describe("Выход из аккаунта", () => {
   beforeEach(ownClientAddress);
 
+  it("смена пароля и выход везде отзывают старые сеансы, удаление освобождает адрес", () => {
+    const email = uniqueEmail("account");
+    const changed = "new-e2e-password-2";
+    function loginAgain() {
+      cy.location("pathname").should("eq", "/login");
+      cy.get('input[name="email"]').type(email);
+      cy.get('input[name="password"]').type(changed, { log: false });
+      hydrated('form button[type="submit"]').click();
+      cy.location("pathname").should("eq", "/profile");
+    }
+    function checkRevoked(action: () => void) {
+      cy.getCookie("authjs.session-token", { log: false }).should("exist").then((cookie) => {
+        action();
+        cy.location("pathname").should("eq", "/login");
+        cy.request({
+          url: "/api/auth/session", log: false,
+          headers: { Cookie: `authjs.session-token=${cookie!.value}` },
+        }).its("body").should("be.null");
+      });
+    }
+    registerAndSignIn(email);
+    checkRevoked(() => {
+      cy.contains("summary", "Сменить пароль").click();
+      cy.get("#currentPassword").type(PASSWORD, { log: false });
+      cy.get("#newPassword").type(changed, { log: false });
+      cy.contains("button", "Сохранить пароль").click();
+    });
+    loginAgain();
+    checkRevoked(() => cy.contains("button", "Завершить все сеансы").click());
+    loginAgain();
+    cy.contains("summary", "Удалить аккаунт").click();
+    cy.get("#deletePassword").type(changed, { log: false });
+    cy.get("#confirm").type("УДАЛИТЬ");
+    cy.contains("button", "Удалить навсегда").click();
+    cy.location("pathname").should("eq", "/");
+    registerAndSignIn(email);
+  });
+
   it("опоздавший ответ чтения сессии не возвращает вход", () => {
     registerAndSignIn(uniqueEmail("logout-late"));
 

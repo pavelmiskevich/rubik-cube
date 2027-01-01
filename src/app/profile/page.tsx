@@ -4,13 +4,20 @@ import Image from "next/image";
 import Card from "@/components/ui/Card";
 import LocalProgressMerge from "@/components/learn/LocalProgressMerge";
 import SignOutButton from "@/components/SignOutButton";
+import AccountControls from "./AccountControls";
+import { prisma } from "@/lib/prisma";
 
 export default async function ProfilePage() {
   const session = await auth();
 
-  if (!session?.user) {
+  if (!session?.user?.id) {
     redirect("/login");
   }
+
+  const passwordAccount = await prisma.user.findUnique({
+    where: { id: session.user.id, password: { not: null } },
+    select: { id: true },
+  });
 
   return (
     <div className="mx-auto w-full max-w-2xl">
@@ -50,6 +57,7 @@ export default async function ProfilePage() {
             <p className="truncate text-muted">{session.user.email}</p>
           </div>
         </div>
+        <AccountControls accountId={session.user.id} hasPassword={!!passwordAccount} />
       </Card>
     </div>
   );

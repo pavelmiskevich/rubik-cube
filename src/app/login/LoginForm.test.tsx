@@ -16,7 +16,7 @@
   перезагрузки показывала «Войти / Регистрация». Значит форма обязана:
    - войти без перезагрузки (signIn с redirect:false обновляет провайдер);
    - сообщить другим вкладкам (getSession рассылает вход по BroadcastChannel);
-   - уйти на /profile мягкой навигацией.
+   - уйти на /profile мягкой навигацией только при подтверждённой сессии.
   Отказ приходит кодом 200, его признаки — в полях ответа error и code
   (url библиотека при отказе обнуляет): по коду rate_limited форма отличает
   лимит подбора (#101) от неверных данных.
@@ -28,13 +28,14 @@ import userEvent from "@testing-library/user-event";
 const signIn = jest.fn();
 const getSession = jest.fn();
 const push = jest.fn();
+let searchParams = new URLSearchParams();
 
 jest.mock("next-auth/react", () => ({
   signIn: (...args: unknown[]) => signIn(...args),
   getSession: (...args: unknown[]) => getSession(...args),
 }));
 jest.mock("next/navigation", () => ({
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => searchParams,
   useRouter: () => ({ push }),
 }));
 
@@ -53,6 +54,14 @@ const googleButton = () => screen.queryByRole("button", { name: "Войти че
 const NETWORK_ERROR = "Не получилось связаться с сайтом, попробуйте ещё раз";
 const TOO_MANY_ATTEMPTS = "Слишком много попыток. Попробуйте позже.";
 const GENERIC_ERROR = "Что-то пошло не так";
+const SESSION_NOT_CONFIRMED =
+  "Не удалось подтвердить сессию. Обновите страницу и попробуйте ещё раз.";
+
+/** Подтверждённая сессия, которую возвращает getSession() после успешного входа. */
+const ACTIVE_SESSION = {
+  user: { id: "user-1", email: "ivan@example.com" },
+  expires: "2099-01-01T00:00:00.000Z",
+};
 
 /** Так клиент видит успешный callback: в разобранном адресе ошибки нет. */
 const SIGNED_IN = {
@@ -80,7 +89,10 @@ async function fillAndSubmit(email = "ivan@example.com", password = "secret123")
 }
 
 describe("LoginForm: вход через Google", () => {
-  beforeEach(() => signIn.mockReset());
+  beforeEach(() => {
+    signIn.mockReset();
+    searchParams = new URLSearchParams();
+  });
 
   it("без провайдера кнопки и разделителя нет", () => {
     render(<LoginForm google={false} />);
@@ -99,16 +111,56 @@ describe("LoginForm: вход через Google", () => {
   });
 });
 
+describe("LoginForm: ошибки внешнего входа (#125)", () => {
+  beforeEach(() => {
+    signIn.mockReset();
+    getSession.mockReset();
+    push.mockReset();
+    searchParams = new URLSearchParams();
+  });
+
+  it("показывает русское сообщение для OAuthAccountNotLinked", () => {
+    searchParams = new URLSearchParams("error=OAuthAccountNotLinked");
+    render(<LoginForm google />);
+
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Внешний вход не связан с этим аккаунтом. Используйте прежний способ входа."
+    );
+  });
+
+  it("показывает общее русское сообщение для прочей ошибки OAuth", () => {
+    searchParams = new URLSearchParams("error=AccessDenied");
+    render(<LoginForm google />);
+
+    expect(screen.getByRole("alert").textContent).toBe("Не удалось войти. Попробуйте ещё раз.");
+  });
+
+  it("после ошибки отправки формы скрывает ошибку из URL — остаётся один alert", async () => {
+    searchParams = new URLSearchParams("error=OAuthAccountNotLinked");
+    signIn.mockResolvedValue(refused("credentials"));
+    render(<LoginForm google />);
+    await fillAndSubmit();
+
+    await waitFor(() => {
+      const alerts = screen.getAllByRole("alert");
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0].textContent).toBe("Неверный email или пароль");
+      expect(screen.getByRole("button", { name: "Войти", disabled: false })).toBeTruthy();
+    });
+  });
+});
+
 describe("LoginForm: вход почтой и паролем (#213)", () => {
   beforeEach(() => {
     signIn.mockReset();
     getSession.mockReset();
     push.mockReset();
+    searchParams = new URLSearchParams();
   });
 
   it("успех: переход на профиль без перезагрузки, другие вкладки уведомлены", async () => {
     signIn.mockResolvedValue(SIGNED_IN);
-    getSession.mockResolvedValue(null);
+    getSession.mockResolvedValue(ACTIVE_SESSION);
     render(<LoginForm google={false} />);
     await fillAndSubmit();
 
@@ -133,9 +185,22 @@ describe("LoginForm: вход почтой и паролем (#213)", () => {
     );
   });
 
-  it("почта нормализуется, пароль уходит как есть", async () => {
+  it("getSession вернул null — остаётся на /login с ошибкой, не переходит на профиль", async () => {
     signIn.mockResolvedValue(SIGNED_IN);
     getSession.mockResolvedValue(null);
+    render(<LoginForm google={false} />);
+    await fillAndSubmit();
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toBe(SESSION_NOT_CONFIRMED);
+      expect(screen.getByRole("button", { name: "Войти", disabled: false })).toBeTruthy();
+    });
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it("почта нормализуется, пароль уходит как есть", async () => {
+    signIn.mockResolvedValue(SIGNED_IN);
+    getSession.mockResolvedValue(ACTIVE_SESSION);
     render(<LoginForm google={false} />);
     await fillAndSubmit("  Ivan@Example.COM ", " Secret1 ");
 
@@ -145,6 +210,7 @@ describe("LoginForm: вход почтой и паролем (#213)", () => {
         expect.objectContaining({ email: "ivan@example.com", password: " Secret1 " })
       )
     );
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/profile"));
   });
 
   it("отказ по лимиту (код rate_limited) — «Слишком много попыток», входа нет", async () => {
@@ -264,12 +330,13 @@ describe("LoginForm: отправка пока ждёт ответ (#203)", () =
     signIn.mockReset();
     getSession.mockReset();
     push.mockReset();
+    searchParams = new URLSearchParams();
   });
 
   it("ответ задержан — загрузка и одна отправка; после отказа доступна новая", async () => {
     let answer: (value: typeof SIGNED_IN | ReturnType<typeof refused>) => void = () => {};
     signIn.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
-    getSession.mockResolvedValue(null);
+    getSession.mockResolvedValue(ACTIVE_SESSION);
     const user = userEvent.setup();
     const { container } = render(<LoginForm google={false} />);
     await user.type(screen.getByLabelText("Электронная почта"), "ivan@example.com");
@@ -315,6 +382,7 @@ describe("LoginForm: поля после сбоя (#204)", () => {
     signIn.mockReset();
     getSession.mockReset();
     push.mockReset();
+    searchParams = new URLSearchParams();
   });
 
   it("сбой — почту сохраняем, пароль просим ввести заново, повтор проходит", async () => {

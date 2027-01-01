@@ -50,6 +50,7 @@ export default function LoginForm({ google }: { google: boolean }) {
   const searchParams = useSearchParams();
   const router = useRouter();
   const registered = searchParams.get("registered");
+  const loginError = searchParams.get("error");
 
   async function handleSubmit(formData: FormData) {
     if (inFlightRef.current) return;
@@ -89,8 +90,12 @@ export default function LoginForm({ google }: { google: boolean }) {
       }
       // signIn обновляет только свою вкладку; getSession поднимает сессию
       // и остальным. Оба — до перехода, чтобы шапка сменилась на /profile
-      // уже вошедшей.
-      await getSession();
+      // уже вошедшей. Если подтвердить сессию не удалось, не переходим.
+      const session = await getSession();
+      if (!session?.user) {
+        setError("Не удалось подтвердить сессию. Обновите страницу и попробуйте ещё раз.");
+        return;
+      }
       router.push("/profile");
     } catch {
       setError(NETWORK_ERROR);
@@ -103,6 +108,13 @@ export default function LoginForm({ google }: { google: boolean }) {
     <Card className="space-y-6">
       <div className="space-y-2 text-center">
         <h1 className="text-2xl font-bold">Вход в аккаунт</h1>
+        {loginError && !error && (
+          <p role="alert" className="text-sm text-danger">
+            {loginError === "OAuthAccountNotLinked"
+              ? "Внешний вход не связан с этим аккаунтом. Используйте прежний способ входа."
+              : "Не удалось войти. Попробуйте ещё раз."}
+          </p>
+        )}
         {registered && (
           <p className="text-sm text-success">
             Регистрация успешна — теперь можно войти.

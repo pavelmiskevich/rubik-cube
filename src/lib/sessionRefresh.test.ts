@@ -2,12 +2,16 @@
  * Чтение сессии не продлевает её (#104): ответ `GET /api/auth/session`
  * уходит без установок cookie сессии, иначе запрос, который был в пути во
  * время выхода, возвращал бы её после выхода. Очистку битой cookie
- * (пустое значение) библиотека пропускает к клиенту (#227). Остальные
- * ответы библиотеки — вход, выход, CSRF — не тронуты: cookie сессии
- * пишут именно они.
+ * (пустое значение) библиотека пропускает к клиенту (#227). При сбое БД
+ * вырезаются и очищающие cookie, чтобы не завершить действующую сессию (#125).
  */
 
-import { isSessionRead, withoutSessionCookies } from "./sessionRefresh";
+import {
+  isSessionRead,
+  markSessionStoreUnavailable,
+  runSessionCheck,
+  withoutSessionCookies,
+} from "./sessionRefresh";
 
 const SESSION = "authjs.session-token=eyJ.new; Path=/; Expires=Wed, 27 Oct 2026 00:00:00 GMT; HttpOnly; SameSite=Lax";
 const SECURE_CHUNK = "__Secure-authjs.session-token.0=eyJ.part; Path=/; HttpOnly; Secure; SameSite=Lax";
@@ -76,5 +80,34 @@ describe("withoutSessionCookies", () => {
     const response = withoutSessionCookies(authResponse([CLEAR_CHUNK_0, CLEAR_CHUNK_1, CSRF]));
 
     expect(response.headers.getSetCookie()).toEqual([CLEAR_CHUNK_0, CLEAR_CHUNK_1, CSRF]);
+  });
+
+  it("stripAll вырезает даже очищающие cookie сессии и меняет статус ответа (#125)", () => {
+    const response = withoutSessionCookies(
+      authResponse([CLEAR, CLEAR_CHUNK_0, CLEAR_CHUNK_1, CSRF]),
+      { stripAll: true, status: 503 }
+    );
+
+    expect(response.status).toBe(503);
+    expect(response.headers.getSetCookie()).toEqual([CSRF]);
+  });
+});
+
+describe("runSessionCheck", () => {
+  it("изолирует признак сбоя БД между параллельными проверками", async () => {
+    const [failed, ok] = await Promise.all([
+      runSessionCheck(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        markSessionStoreUnavailable();
+        return "fail";
+      }),
+      runSessionCheck(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return "ok";
+      }),
+    ]);
+
+    expect(failed).toEqual({ result: "fail", storeUnavailable: true });
+    expect(ok).toEqual({ result: "ok", storeUnavailable: false });
   });
 });

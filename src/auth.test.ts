@@ -10,10 +10,12 @@
  */
 
 import type { NextAuthConfig } from "next-auth";
+import { runSessionCheck } from "./lib/sessionRefresh";
 
 const findUnique = jest.fn();
 const compare = jest.fn();
 const headers = jest.fn();
+const jwtDecode = jest.fn();
 
 class MockCredentialsSignin extends Error {
   code = "credentials";
@@ -29,6 +31,7 @@ jest.mock("next-auth", () => ({
   },
   CredentialsSignin: MockCredentialsSignin,
 }));
+jest.mock("next-auth/jwt", () => ({ decode: (...args: unknown[]) => jwtDecode(...args) }));
 jest.mock("next/headers", () => ({ headers: () => headers() }));
 jest.mock("next-auth/providers/google", () => ({ __esModule: true, default: { id: "google" } }));
 jest.mock("next-auth/providers/credentials", () => ({
@@ -58,6 +61,7 @@ function authorize(credentials: Record<string, unknown> | undefined) {
 const HASH = "$2b$12$hash-of-the-real-password-for-tests-only-000000000000";
 
 const storedUser = {
+  sessionVersion: 3,
   id: "user-1",
   name: "Иван",
   email: "ivan@example.com",
@@ -163,6 +167,7 @@ describe("authorize: верный пароль", () => {
 
     expect(compare).toHaveBeenCalledWith("secret1", HASH);
     expect(result).toEqual({
+      sessionVersion: 3,
       id: "user-1",
       name: "Иван",
       email: "ivan@example.com",
@@ -390,22 +395,117 @@ describe("authorize: волна параллельных попыток (#214)",
   });
 });
 
-describe("колбэки сессии", () => {
-  it("jwt кладёт id пользователя в sub при входе и не трогает токен потом", async () => {
-    const jwt = captured!.callbacks!.jwt! as unknown as (args: object) => Promise<object>;
-
-    await expect(jwt({ token: {}, user: { id: "user-1" } })).resolves.toEqual({ sub: "user-1" });
-    await expect(jwt({ token: { sub: "user-1" } })).resolves.toEqual({ sub: "user-1" });
+describe("конфигурация и колбэки сессии", () => {
+  beforeEach(() => {
+    jwtDecode.mockReset();
+    findUnique.mockReset();
   });
 
-  it("session отдаёт id из токена в session.user.id", async () => {
+  it("страницы входа и ошибок ведут на /login", () => {
+    expect(captured!.pages).toEqual({ signIn: "/login", error: "/login" });
+  });
+
+  it("jwt.decode проверяет версию сессии и наличие аккаунта в базе", async () => {
+    const decode = captured!.jwt!.decode! as (params: object) => Promise<object | null>;
+    const token = { sub: storedUser.id, sessionVersion: 3, signedInAt: 12345 };
+
+    jwtDecode.mockResolvedValueOnce(null);
+    await expect(decode({ token: "empty" })).resolves.toBeNull();
+    expect(findUnique).not.toHaveBeenCalled();
+
+    jwtDecode.mockResolvedValueOnce({ sessionVersion: 3 });
+    await expect(decode({ token: "no-sub" })).resolves.toBeNull();
+    expect(findUnique).not.toHaveBeenCalled();
+
+    jwtDecode.mockResolvedValueOnce(token);
+    findUnique.mockResolvedValueOnce({ sessionVersion: 3 });
+    await expect(decode({ token: "valid" })).resolves.toEqual(token);
+    expect(findUnique).toHaveBeenCalledWith({
+      where: { id: storedUser.id },
+      select: { sessionVersion: true },
+    });
+
+    jwtDecode.mockResolvedValueOnce(token);
+    findUnique.mockResolvedValueOnce({ sessionVersion: 4 });
+    await expect(decode({ token: "revoked" })).resolves.toBeNull();
+
+    jwtDecode.mockResolvedValueOnce(token);
+    findUnique.mockResolvedValueOnce(null);
+    await expect(decode({ token: "deleted" })).resolves.toBeNull();
+
+    // Токены, выпущенные до миграции (без sessionVersion), действуют при версии 0
+    // и отклоняются после первого отзыва.
+    const legacy = { sub: storedUser.id };
+    jwtDecode.mockResolvedValueOnce(legacy);
+    findUnique.mockResolvedValueOnce({ sessionVersion: 0 });
+    await expect(decode({ token: "legacy-ok" })).resolves.toEqual(legacy);
+
+    jwtDecode.mockResolvedValueOnce(legacy);
+    findUnique.mockResolvedValueOnce({ sessionVersion: 1 });
+    await expect(decode({ token: "legacy-revoked" })).resolves.toBeNull();
+  });
+
+  it("jwt.decode помечает сбой БД и не путает его с отзывом или битым JWT (#125)", async () => {
+    const decode = captured!.jwt!.decode! as (params: object) => Promise<object | null>;
+    const token = { sub: storedUser.id, sessionVersion: 3, signedInAt: 12345 };
+    const logged = jest.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      jwtDecode.mockResolvedValueOnce(token);
+      findUnique.mockRejectedValueOnce(new Error("query timeout"));
+      const failed = await runSessionCheck(() => decode({ token: "db-timeout" }));
+      expect(failed).toEqual({ result: null, storeUnavailable: true });
+      expect(logged).toHaveBeenCalledWith("session version lookup failed", expect.any(Error));
+
+      jwtDecode.mockResolvedValueOnce(token);
+      findUnique.mockResolvedValueOnce({ sessionVersion: 4 });
+      const revoked = await runSessionCheck(() => decode({ token: "revoked" }));
+      expect(revoked).toEqual({ result: null, storeUnavailable: false });
+
+      jwtDecode.mockRejectedValueOnce(new Error("bad jwe"));
+      await expect(
+        runSessionCheck(() => decode({ token: "corrupted" }))
+      ).rejects.toThrow("bad jwe");
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it("jwt фиксирует sub, версию и время входа, игнорирует update и отклоняет токен без sub", async () => {
+    const jwt = captured!.callbacks!.jwt! as unknown as (args: object) => Promise<object | null>;
+
+    const token = await jwt({ token: {}, user: storedUser });
+    expect(token).toEqual({
+      sub: storedUser.id,
+      sessionVersion: 3,
+      signedInAt: expect.any(Number),
+    });
+    expect(findUnique).not.toHaveBeenCalled();
+
+    await expect(
+      jwt({ token, trigger: "update", session: { sessionVersion: 4, signedInAt: 999 } })
+    ).resolves.toEqual(token);
+    await expect(jwt({ token: {} })).resolves.toBeNull();
+  });
+
+  it("session отдаёт id, sessionVersion и signedInAt из токена с умолчаниями 0", async () => {
     const session = captured!.callbacks!.session! as unknown as (args: object) => Promise<{
       user: { id?: string };
+      sessionVersion?: number;
+      signedInAt?: number;
     }>;
 
-    const result = await session({ session: { user: {} }, token: { sub: "user-1" } });
+    const full = await session({
+      session: { user: {} },
+      token: { sub: "user-1", sessionVersion: 3, signedInAt: 1700000000000 },
+    });
+    expect(full.user.id).toBe("user-1");
+    expect(full.sessionVersion).toBe(3);
+    expect(full.signedInAt).toBe(1700000000000);
 
-    expect(result.user.id).toBe("user-1");
+    const legacy = await session({ session: { user: {} }, token: { sub: "user-1" } });
+    expect(legacy.user.id).toBe("user-1");
+    expect(legacy.sessionVersion).toBe(0);
+    expect(legacy.signedInAt).toBe(0);
   });
 });
 
