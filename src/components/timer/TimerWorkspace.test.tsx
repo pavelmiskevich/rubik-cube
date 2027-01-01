@@ -109,6 +109,50 @@ describe("TimerWorkspace: скрамбл и урок на момент сохр�
   });
 });
 
+/*
+  Мышь не должна оставлять фокус на «Новом скрамбле» (#129, пункт 2 комментария
+  владельца к #129): с фокусом на кнопке пробел принадлежит ей (forAnotherControl
+  в SmartTimer), и сценарий «клик по «Новый скрамбл» → старт пробелом» ломается —
+  клавиша не взводит замер, а генерирует следующий скрамбл. Тот же приём, что в
+  LastSolveActions: mousedown без фокуса. С клавиатуры (Tab) кнопка обязана
+  нажиматься пробелом как обычно.
+*/
+describe("TimerWorkspace: пробел после «Нового скрамбла» (#129)", () => {
+  it("клик мышью по «Новый скрамбл» → пробел взводит таймер, а не регенерирует", async () => {
+    const user = userEvent.setup();
+    render(<TimerWorkspace canSave />);
+
+    await user.click(screen.getByTestId("new-scramble"));
+    expect(scramble()).toBe("скрамбл-2");
+
+    await user.keyboard("[Space>]");
+
+    // Пробел достался странице: замер взведён, скрамбл не подменён.
+    expect(screen.getByTestId("timer").getAttribute("data-state")).toBe("READY");
+    expect(scramble()).toBe("скрамбл-2");
+
+    await user.keyboard("[/Space]");
+
+    // Отпускание — старт; «Новый скрамбл» в стороне.
+    expect(screen.getByTestId("timer").getAttribute("data-state")).toBe("RUNNING");
+    expect(scramble()).toBe("скрамбл-2");
+  });
+
+  it("Tab на «Новый скрамбл» → пробел меняет скрамбл, но не взводит таймер", async () => {
+    const user = userEvent.setup();
+    render(<TimerWorkspace canSave />);
+
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByTestId("new-scramble"));
+
+    await user.keyboard("[Space>][/Space]");
+
+    expect(scramble()).toBe("скрамбл-2");
+    expect(screen.getByTestId("timer").getAttribute("data-state")).toBe("IDLE");
+    expect(document.documentElement.dataset.focus).toBe("off");
+  });
+});
+
 describe("TimerWorkspace: средние и фокус", () => {
   it("считает Ao5 по истории вместе с новой сборкой", async () => {
     const user = userEvent.setup();
@@ -245,26 +289,34 @@ describe("TimerWorkspace: правка последней сборки (#122)", 
     expect(deleteSolveMock).not.toHaveBeenCalled();
   });
 
-  it("пробел на кнопке в фокусе — это таймер, а не нажатие", async () => {
+  /*
+    Контракт переписан вместе с #129. Раньше пробел силыком принадлежал таймеру:
+    он стартовал замер и глушил нажатие сфокусированной кнопки. Теперь клавиша
+    доставает кнопке, а таймер в стороне — так работает любой сайт и так требует
+    доступность. Замер не стартует, пока фокус на кнопке.
+  */
+  it("пробел на сфокусированной кнопке — её клавиша, таймер не при делах", async () => {
     const user = userEvent.setup();
     render(<TimerWorkspace canSave />);
     await solve(user, 5_000);
+    expect(screen.getByTestId("timer").getAttribute("data-state")).toBe("IDLE");
 
-    // Мышь фокуса кнопке не отдаёт.
+    /*
+      Мышь фокуса кнопке не отдаёт — оставлено от #122: клик по «+2» не должен
+      потом отбирать пробел у таймера.
+    */
     await user.click(button("+2"));
     expect(document.activeElement).not.toBe(button("+2"));
 
     act(() => button("Удалить").focus());
     await user.keyboard("[Space>]");
-    // fireEvent возвращает false, если отпускание погашено.
-    expect(fireEvent.keyUp(button("Удалить"), { code: "Space", key: " " })).toBe(false);
-    expect(deleteSolveMock).not.toHaveBeenCalled();
+    await user.keyboard("[/Space]");
 
-    // Замер пошёл, и погасшая кнопка фокус потеряла: Enter её не нажмёт.
-    expect(document.documentElement.dataset.focus).toBe("on");
-    expect(document.activeElement).toBe(document.body);
-    await user.keyboard("[Enter]");
-    expect(deleteSolveMock).not.toHaveBeenCalled();
+    // Кнопка нажала сама себя: сборка удалена.
+    expect(deleteSolveMock).toHaveBeenCalledWith("solve-1");
+    // А таймер не вмешивался: замер не взведён, экран не гас.
+    expect(document.documentElement.dataset.focus).toBe("off");
+    expect(screen.getByTestId("timer").getAttribute("data-state")).toBe("IDLE");
   });
 });
 

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useMemo, useState } from "react";
-import Button from "@/components/ui/Button";
+import Button, { LinkButton } from "@/components/ui/Button";
 import Card from "@/components/ui/Card";
 import { FACE_SIZE, Sticker, checkFacelets, faceletIndex } from "@/lib/cube/facelets";
 import { moveCount, solutionFor } from "./solution";
@@ -313,9 +313,7 @@ export default function SolveWorkspace() {
               заполните развёртку заново — или пройдите курс с начала.
             </p>
             <div className="mt-4">
-              <Link href="/learn">
-                <Button>К урокам</Button>
-              </Link>
+              <LinkButton href="/learn">К урокам</LinkButton>
             </div>
           </Card>
         )}

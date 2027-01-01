@@ -185,6 +185,20 @@ describe("Navbar: вход", () => {
     expect(screen.queryByRole("button", { name: "Выйти" })).toBeNull();
   });
 
+  /*
+    «Регистрация» в шапке (#129): кнопочный стиль носит сама ссылка —
+    `<Button>` внутри `<Link>` давал двойной таб-стоп и двойную роль.
+  */
+  it("«Регистрация» — стилизованная ссылка без вложенной кнопки", () => {
+    const { container } = render(<Navbar />);
+
+    const register = screen.getByRole("link", { name: "Регистрация" });
+    expect(register.getAttribute("href")).toBe("/register");
+    expect(register.className).toContain("rounded-control");
+    expect(register.querySelector("button")).toBeNull();
+    expect(container.querySelector("a button")).toBeNull();
+  });
+
   it("вошедшему — профиль и выход", async () => {
     signedIn();
     const user = userEvent.setup();

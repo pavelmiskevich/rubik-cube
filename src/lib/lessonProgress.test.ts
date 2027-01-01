@@ -107,34 +107,68 @@ describe("parseProgressMap — прогресс из хранилища", () => 
 describe("локальное хранилище", () => {
   const lessons = [{ slug: "cross", steps: 4 }];
 
-  it("записанное читается обратно", () => {
+  it("записанное читается обратно", async () => {
     const storage = memoryStorage();
-    writeLocalProgress(storage, "cross", { stepIndex: 1, completed: false });
+    await writeLocalProgress(storage, "cross", { stepIndex: 1, completed: false });
     expect(readLocalProgress(storage, lessons)).toEqual({
       cross: { stepIndex: 1, completed: false },
     });
   });
 
-  it("запись одного урока не трогает остальные", () => {
+  it("запись одного урока не трогает остальные", async () => {
     const storage = memoryStorage({
       [LOCAL_PROGRESS_KEY]: JSON.stringify({ other: { stepIndex: 1, completed: true } }),
     });
-    writeLocalProgress(storage, "cross", { stepIndex: 2, completed: false });
+    await writeLocalProgress(storage, "cross", { stepIndex: 2, completed: false });
     expect(JSON.parse(storage.data[LOCAL_PROGRESS_KEY])).toEqual({
       other: { stepIndex: 1, completed: true },
       cross: { stepIndex: 2, completed: false },
     });
   });
 
-  it("запись из устаревшей вкладки не снимает сохранённое завершение", () => {
+  it("запись из устаревшей вкладки не снимает сохранённое завершение", async () => {
     // Другая вкладка уже записала завершение; эта помнит урок без отметки и
     // пишет новый шаг — отметка в хранилище обязана пережить запись (#197).
     const storage = memoryStorage({
       [LOCAL_PROGRESS_KEY]: JSON.stringify({ cross: { stepIndex: 3, completed: true } }),
     });
-    writeLocalProgress(storage, "cross", { stepIndex: 1, completed: false });
+    await writeLocalProgress(storage, "cross", { stepIndex: 1, completed: false });
     expect(readLocalProgress(storage, lessons)).toEqual({
       cross: { stepIndex: 1, completed: true },
+    });
+  });
+
+  it("запись не затирает изменение, случившееся между её чтением и записью", async () => {
+    // Чередование из #208: эта вкладка прочитала значение, а до записи ключа
+    // соседняя вкладка успела продвинуть другой урок и поставить завершение.
+    // Запись обязана дописать свой шаг к свежему значению, а не к устаревшему.
+    const base = memoryStorage({
+      [LOCAL_PROGRESS_KEY]: JSON.stringify({
+        cross: { stepIndex: 1, completed: false },
+        other: { stepIndex: 1, completed: false },
+      }),
+    });
+    let fired = false;
+    const injected: ProgressStorage = {
+      getItem: (key) => {
+        const value = base.getItem(key);
+        if (key === LOCAL_PROGRESS_KEY && !fired) {
+          fired = true;
+          base.setItem(
+            LOCAL_PROGRESS_KEY,
+            JSON.stringify({ other: { stepIndex: 3, completed: true } })
+          );
+        }
+        return value;
+      },
+      setItem: (key, value) => base.setItem(key, value),
+    };
+
+    await writeLocalProgress(injected, "cross", { stepIndex: 2, completed: false });
+
+    expect(JSON.parse(base.data[LOCAL_PROGRESS_KEY])).toEqual({
+      other: { stepIndex: 3, completed: true },
+      cross: { stepIndex: 2, completed: false },
     });
   });
 

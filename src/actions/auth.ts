@@ -3,10 +3,7 @@
 import { prisma } from "@/lib/prisma";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
-import { signIn } from "@/auth";
-import { AuthError } from "next-auth";
 import { getClientIp, rateLimit } from "@/lib/rate-limit";
-import { LOGIN_RATE_LIMITED } from "@/lib/loginThrottle";
 import {
   EMAIL_MAX_LENGTH,
   NAME_MAX_LENGTH,
@@ -84,29 +81,9 @@ export async function registerUser(formData: FormData) {
 
 // Лимит входа — в authorize (src/lib/loginThrottle.ts): форма лишь одна из
 // дорог к проверке пароля, адрес входа библиотеки принимает запросы и напрямую.
-export async function loginUser(formData: FormData) {
-  const email = String(formData.get("email") ?? "").trim().toLowerCase();
-  const password = String(formData.get("password") ?? "");
-
-  try {
-    await signIn("credentials", { email, password, redirectTo: "/profile" });
-    return { success: true };
-  } catch (error) {
-    if (error instanceof AuthError) {
-      switch (error.type) {
-        case "CredentialsSignin":
-          return (error as { code?: string }).code === LOGIN_RATE_LIMITED
-            ? { error: TOO_MANY_ATTEMPTS }
-            : { error: "Неверный email или пароль" };
-        default:
-          return { error: "Что-то пошло не так" };
-      }
-    }
-    // A successful sign-in ends with the NEXT_REDIRECT control-flow error;
-    // swallowing it here would leave the user on the login page.
-    throw error;
-  }
-}
+// С #213 вход делает сама форма клиентским signIn: серверное действие с
+// мягким переходом не сообщало SessionProvider, и шапка до перезагрузки
+// оставалась «не вошёл». Серверного действия входа больше нет.
 
 function isPrismaError(error: unknown, code: string): boolean {
   return (
