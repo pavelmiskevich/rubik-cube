@@ -5,6 +5,7 @@ import { PrismaAdapter } from "@auth/prisma-adapter";
 import { prisma } from "./lib/prisma";
 import bcrypt from "bcryptjs";
 import { decode as defaultJwtDecode } from "next-auth/jwt";
+import { markSessionStoreUnavailable } from "./lib/sessionRefresh";
 import { getClientIp } from "./lib/rate-limit";
 import { EMAIL_MAX_LENGTH, passwordFits } from "./lib/credentialLimits";
 import { googleConfigured } from "./lib/googleAuth";
@@ -43,10 +44,19 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
     async decode(params) {
       const token = await defaultJwtDecode(params);
       if (!token?.sub) return null;
-      const current = await prisma.user.findUnique({
-        where: { id: token.sub },
-        select: { sessionVersion: true },
-      });
+      let current: { sessionVersion: number } | null;
+      try {
+        current = await prisma.user.findUnique({
+          where: { id: token.sub },
+          select: { sessionVersion: true },
+        });
+      } catch (error) {
+        // При временном сбое БД доступ закрывается, но cookie не считается отозванной:
+        // обёртка /api/auth/session сохранит её в браузере и вернёт 503.
+        markSessionStoreUnavailable();
+        console.error("session version lookup failed", error);
+        return null;
+      }
       // Выпущенные до миграции сессии действуют до первого отзыва.
       // Проверка в decode (а не только в callbacks.jwt) закрывает
       // handleLoginOrRegister в OAuth-колбэке, который декодирует cookie

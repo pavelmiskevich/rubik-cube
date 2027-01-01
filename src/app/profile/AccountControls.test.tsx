@@ -36,7 +36,7 @@ describe("AccountControls: аккаунт с паролем", () => {
   it("показывает ошибку строго внутри вызванной формы", async () => {
     changePassword.mockResolvedValue({ error: "Неверный текущий пароль." });
     const user = userEvent.setup();
-    render(<AccountControls hasPassword />);
+    render(<AccountControls accountId="user-a" hasPassword />);
 
     await user.click(screen.getByText("Сменить пароль"));
     const passwordForm = screen.getByLabelText("Текущий пароль").closest("form")!;
@@ -51,25 +51,27 @@ describe("AccountControls: аккаунт с паролем", () => {
     expect(signOut).not.toHaveBeenCalled();
   });
 
-  it("смена пароля и отзыв сеансов уводят на /login", async () => {
+  it("смена пароля и отзыв сеансов передают accountId и уводят на /login", async () => {
     const user = userEvent.setup();
-    render(<AccountControls hasPassword />);
+    render(<AccountControls accountId="user-a" hasPassword />);
 
     await user.click(screen.getByText("Сменить пароль"));
     await user.type(screen.getByLabelText("Текущий пароль"), "old-pass");
     await user.type(screen.getByLabelText("Новый пароль"), "new-pass-1");
     await user.click(screen.getByRole("button", { name: "Сохранить пароль" }));
     await waitFor(() => expect(signOut).toHaveBeenCalledWith({ redirectTo: "/login" }));
+    const passwordForm = changePassword.mock.calls[0][0] as FormData;
+    expect(passwordForm.get("accountId")).toBe("user-a");
 
     signOut.mockClear();
     await user.click(screen.getByRole("button", { name: "Завершить все сеансы" }));
-    await waitFor(() => expect(revokeAllSessions).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(revokeAllSessions).toHaveBeenCalledWith("user-a"));
     await waitFor(() => expect(signOut).toHaveBeenCalledWith({ redirectTo: "/login" }));
   });
 
-  it("удаление аккаунта уводит на главную", async () => {
+  it("удаление аккаунта передаёт accountId и уводит на главную", async () => {
     const user = userEvent.setup();
-    render(<AccountControls hasPassword />);
+    render(<AccountControls accountId="user-a" hasPassword />);
 
     await user.click(screen.getByText("Удалить аккаунт"));
     await user.type(screen.getByLabelText("Пароль для удаления"), "old-pass");
@@ -77,6 +79,8 @@ describe("AccountControls: аккаунт с паролем", () => {
     await user.click(screen.getByRole("button", { name: "Удалить навсегда" }));
 
     await waitFor(() => expect(deleteAccount).toHaveBeenCalledTimes(1));
+    const form = deleteAccount.mock.calls[0][0] as FormData;
+    expect(form.get("accountId")).toBe("user-a");
     await waitFor(() => expect(signOut).toHaveBeenCalledWith({ redirectTo: "/" }));
   });
 });
@@ -84,7 +88,7 @@ describe("AccountControls: аккаунт с паролем", () => {
 describe("AccountControls: аккаунт без пароля", () => {
   it("скрывает смену пароля и поле пароля удаления, удаляет после подтверждения", async () => {
     const user = userEvent.setup();
-    render(<AccountControls hasPassword={false} />);
+    render(<AccountControls accountId="user-oauth" hasPassword={false} />);
 
     expect(screen.queryByText("Сменить пароль")).toBeNull();
     await user.click(screen.getByText("Удалить аккаунт"));
@@ -97,6 +101,8 @@ describe("AccountControls: аккаунт без пароля", () => {
     await user.click(screen.getByRole("button", { name: "Удалить навсегда" }));
 
     await waitFor(() => expect(deleteAccount).toHaveBeenCalledTimes(1));
+    const form = deleteAccount.mock.calls[0][0] as FormData;
+    expect(form.get("accountId")).toBe("user-oauth");
     await waitFor(() => expect(signOut).toHaveBeenCalledWith({ redirectTo: "/" }));
   });
 });

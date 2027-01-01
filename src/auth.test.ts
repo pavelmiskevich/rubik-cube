@@ -10,6 +10,7 @@
  */
 
 import type { NextAuthConfig } from "next-auth";
+import { runSessionCheck } from "./lib/sessionRefresh";
 
 const findUnique = jest.fn();
 const compare = jest.fn();
@@ -442,6 +443,31 @@ describe("конфигурация и колбэки сессии", () => {
     jwtDecode.mockResolvedValueOnce(legacy);
     findUnique.mockResolvedValueOnce({ sessionVersion: 1 });
     await expect(decode({ token: "legacy-revoked" })).resolves.toBeNull();
+  });
+
+  it("jwt.decode помечает сбой БД и не путает его с отзывом или битым JWT (#125)", async () => {
+    const decode = captured!.jwt!.decode! as (params: object) => Promise<object | null>;
+    const token = { sub: storedUser.id, sessionVersion: 3, signedInAt: 12345 };
+    const logged = jest.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      jwtDecode.mockResolvedValueOnce(token);
+      findUnique.mockRejectedValueOnce(new Error("query timeout"));
+      const failed = await runSessionCheck(() => decode({ token: "db-timeout" }));
+      expect(failed).toEqual({ result: null, storeUnavailable: true });
+      expect(logged).toHaveBeenCalledWith("session version lookup failed", expect.any(Error));
+
+      jwtDecode.mockResolvedValueOnce(token);
+      findUnique.mockResolvedValueOnce({ sessionVersion: 4 });
+      const revoked = await runSessionCheck(() => decode({ token: "revoked" }));
+      expect(revoked).toEqual({ result: null, storeUnavailable: false });
+
+      jwtDecode.mockRejectedValueOnce(new Error("bad jwe"));
+      await expect(
+        runSessionCheck(() => decode({ token: "corrupted" }))
+      ).rejects.toThrow("bad jwe");
+    } finally {
+      logged.mockRestore();
+    }
   });
 
   it("jwt фиксирует sub, версию и время входа, игнорирует update и отклоняет токен без sub", async () => {

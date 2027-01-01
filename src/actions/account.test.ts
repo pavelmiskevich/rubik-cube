@@ -38,10 +38,10 @@ function formWith(fields: Record<string, string>) {
 }
 
 const passwordForm = (overrides: Record<string, string> = {}) =>
-  formWith({ currentPassword: "old", newPassword: "new-pass", ...overrides });
+  formWith({ accountId: "me", currentPassword: "old", newPassword: "new-pass", ...overrides });
 
 const deleteForm = (overrides: Record<string, string> = {}) =>
-  formWith({ deletePassword: "old", confirm: "УДАЛИТЬ", ...overrides });
+  formWith({ accountId: "me", deletePassword: "old", confirm: "УДАЛИТЬ", ...overrides });
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -58,8 +58,29 @@ beforeEach(() => {
 it("гость не может сменить пароль, отозвать сеансы или удалить аккаунт", async () => {
   auth.mockResolvedValue(null);
   expect(await changePassword(passwordForm())).toHaveProperty("error");
-  expect(await revokeAllSessions()).toHaveProperty("error");
+  expect(await revokeAllSessions("me")).toHaveProperty("error");
   expect(await deleteAccount(deleteForm())).toHaveProperty("error");
+  expect(findUnique).not.toHaveBeenCalled();
+  expect(updateMany).not.toHaveBeenCalled();
+  expect(deleteMany).not.toHaveBeenCalled();
+});
+
+it("смена аккаунта между вкладками не позволяет затронуть чужой аккаунт", async () => {
+  auth.mockResolvedValue({ user: { id: "user-b" }, sessionVersion: 0, signedInAt: Date.now() });
+  findUnique.mockResolvedValue({ email: "b@example.test", password: null });
+
+  expect(await changePassword(passwordForm({ accountId: "user-a" }))).toEqual({
+    error: "Аккаунт в браузере изменился. Обновите страницу.",
+  });
+  expect(await revokeAllSessions("user-a")).toEqual({
+    error: "Аккаунт в браузере изменился. Обновите страницу.",
+  });
+  expect(await deleteAccount(deleteForm({ accountId: "user-a" }))).toEqual({
+    error: "Аккаунт в браузере изменился. Обновите страницу.",
+  });
+  expect(await deleteAccount(deleteForm({ accountId: "" }))).toEqual({
+    error: "Аккаунт в браузере изменился. Обновите страницу.",
+  });
   expect(findUnique).not.toHaveBeenCalled();
   expect(updateMany).not.toHaveBeenCalled();
   expect(deleteMany).not.toHaveBeenCalled();
@@ -95,14 +116,14 @@ it("совпадение нового пароля с текущим откло�
 });
 
 it("отзыв сеансов повышает версию с проверкой текущей и учитывает гонку", async () => {
-  expect(await revokeAllSessions()).toEqual({ success: true });
+  expect(await revokeAllSessions("me")).toEqual({ success: true });
   expect(updateMany).toHaveBeenCalledWith({
     where,
     data: { sessionVersion: { increment: 1 } },
   });
 
   updateMany.mockResolvedValueOnce({ count: 0 });
-  expect(await revokeAllSessions()).toHaveProperty("error");
+  expect(await revokeAllSessions("me")).toHaveProperty("error");
 });
 
 it("удаление требует подтверждения УДАЛИТЬ и верного поля deletePassword", async () => {
@@ -157,7 +178,7 @@ it("сбой базы логируется и возвращает понятн�
     expect(logged).toHaveBeenCalledWith("changePassword failed", expect.any(Error));
 
     updateMany.mockRejectedValueOnce(new Error("db down"));
-    expect(await revokeAllSessions()).toHaveProperty("error");
+    expect(await revokeAllSessions("me")).toHaveProperty("error");
     expect(logged).toHaveBeenCalledWith("revokeAllSessions failed", expect.any(Error));
 
     findUnique.mockRejectedValueOnce(new Error("db down"));

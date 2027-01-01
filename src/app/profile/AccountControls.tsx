@@ -14,7 +14,13 @@ import { PASSWORD_MAX_BYTES, PASSWORD_MIN_LENGTH } from "@/lib/credentialLimits"
 
 type Section = "password" | "revoke" | "delete";
 
-export default function AccountControls({ hasPassword }: { hasPassword: boolean }) {
+export default function AccountControls({
+  accountId,
+  hasPassword,
+}: {
+  accountId: string;
+  hasPassword: boolean;
+}) {
   const busy = useRef(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<{ section: Section; message: string } | null>(null);
@@ -63,6 +69,7 @@ export default function AccountControls({ hasPassword }: { hasPassword: boolean 
             action={(form) => run("password", () => changePassword(form), "/login")}
             className="mt-3 space-y-4"
           >
+            <input type="hidden" name="accountId" value={accountId} />
             <Field
               type="password"
               name="currentPassword"
@@ -87,7 +94,7 @@ export default function AccountControls({ hasPassword }: { hasPassword: boolean 
         </details>
       )}
       <form
-        action={() => run("revoke", revokeAllSessions, "/login")}
+        action={() => run("revoke", () => revokeAllSessions(accountId), "/login")}
         className="space-y-3"
       >
         <p className="text-sm text-muted">Сеансы завершатся и на этом устройстве.</p>
@@ -102,6 +109,7 @@ export default function AccountControls({ hasPassword }: { hasPassword: boolean 
           action={(form) => run("delete", () => deleteAccount(form), "/")}
           className="mt-3 space-y-4"
         >
+          <input type="hidden" name="accountId" value={accountId} />
           <p className="text-sm">Аккаунт, все сборки и прогресс уроков удалятся безвозвратно.</p>
           {hasPassword ? (
             <Field

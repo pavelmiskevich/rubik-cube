@@ -15,6 +15,7 @@ export type AccountActionResult = { success: true } | { error: string };
 
 const RECENT_SIGN_IN_MS = 5 * 60 * 1000;
 const EXPIRED = { error: "Сессия завершена. Войдите заново." };
+const ACCOUNT_MISMATCH = { error: "Аккаунт в браузере изменился. Обновите страницу." };
 const INVALID_PASSWORD = { error: "Неверный текущий пароль." };
 const OPERATION_FAILED = { error: "Не удалось выполнить операцию. Попробуйте ещё раз." };
 const PASSWORD_LENGTH_ERROR = {
@@ -23,12 +24,21 @@ const PASSWORD_LENGTH_ERROR = {
 
 type ActiveSession = { id: string; version: number; signedInAt: number };
 
-async function requireSession(): Promise<ActiveSession | null> {
+type SessionCheck =
+  | { ok: true; session: ActiveSession }
+  | { ok: false; result: AccountActionResult };
+
+async function requireSession(
+  expectedUserId: FormDataEntryValue | string | null | undefined
+): Promise<SessionCheck> {
   const session = await auth();
   const id = session?.user?.id;
   const version = session?.sessionVersion;
-  if (!id || version === undefined) return null;
-  return { id, version, signedInAt: session.signedInAt ?? 0 };
+  if (!id || version === undefined) return { ok: false, result: EXPIRED };
+  if (typeof expectedUserId !== "string" || expectedUserId !== id) {
+    return { ok: false, result: ACCOUNT_MISMATCH };
+  }
+  return { ok: true, session: { id, version, signedInAt: session.signedInAt ?? 0 } };
 }
 
 async function verifyCurrentPassword(
@@ -57,8 +67,9 @@ async function verifyCurrentPassword(
 }
 
 export async function changePassword(form: FormData): Promise<AccountActionResult> {
-  const session = await requireSession();
-  if (!session) return EXPIRED;
+  const check = await requireSession(form.get("accountId"));
+  if (!check.ok) return check.result;
+  const { session } = check;
 
   const next = form.get("newPassword");
   if (typeof next !== "string" || next.length < PASSWORD_MIN_LENGTH || !passwordFits(next)) {
@@ -99,9 +110,10 @@ export async function changePassword(form: FormData): Promise<AccountActionResul
   }
 }
 
-export async function revokeAllSessions(): Promise<AccountActionResult> {
-  const session = await requireSession();
-  if (!session) return EXPIRED;
+export async function revokeAllSessions(accountId: string): Promise<AccountActionResult> {
+  const check = await requireSession(accountId);
+  if (!check.ok) return check.result;
+  const { session } = check;
 
   try {
     const result = await prisma.user.updateMany({
@@ -116,8 +128,9 @@ export async function revokeAllSessions(): Promise<AccountActionResult> {
 }
 
 export async function deleteAccount(form: FormData): Promise<AccountActionResult> {
-  const session = await requireSession();
-  if (!session) return EXPIRED;
+  const check = await requireSession(form.get("accountId"));
+  if (!check.ok) return check.result;
+  const { session } = check;
 
   if (form.get("confirm") !== "УДАЛИТЬ") {
     return { error: "Введите УДАЛИТЬ для подтверждения." };

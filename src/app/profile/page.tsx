@@ -57,7 +57,7 @@ export default async function ProfilePage() {
             <p className="truncate text-muted">{session.user.email}</p>
           </div>
         </div>
-        <AccountControls hasPassword={!!passwordAccount} />
+        <AccountControls accountId={session.user.id} hasPassword={!!passwordAccount} />
       </Card>
     </div>
   );

@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
 /**
  * Чтение сессии не продлевает её (#104).
  *
@@ -18,6 +20,33 @@
  * `.0`, `.1`, — и её значение (группа 3): пустое означает удаление cookie.
  */
 const SESSION_COOKIE = /^(__Secure-)?authjs\.session-token(\.\d+)?=([^;]*)/;
+
+type SessionCheckState = { storeUnavailable: boolean };
+
+/*
+  Контекст на globalThis по той же причине, что и prisma / rate-limit:
+  Next собирает маршруты и auth.ts в разные слои с отдельной копией модуля.
+*/
+const globalForSessionCheck = globalThis as unknown as {
+  sessionCheckStorage?: AsyncLocalStorage<SessionCheckState>;
+};
+const sessionCheckStorage = (globalForSessionCheck.sessionCheckStorage ??=
+  new AsyncLocalStorage<SessionCheckState>());
+
+/** Выполняет проверку сессии и сообщает, падала ли база при чтении версии. */
+export async function runSessionCheck<T>(
+  fn: () => Promise<T>
+): Promise<{ result: T; storeUnavailable: boolean }> {
+  const state: SessionCheckState = { storeUnavailable: false };
+  const result = await sessionCheckStorage.run(state, fn);
+  return { result, storeUnavailable: state.storeUnavailable };
+}
+
+/** Помечает текущий запрос как столкнувшийся со сбоем БД при проверке версии сессии. */
+export function markSessionStoreUnavailable(): void {
+  const state = sessionCheckStorage.getStore();
+  if (state) state.storeUnavailable = true;
+}
 
 /** Запрос — чтение сессии, тот, что клиент шлёт при загрузке страницы. */
 export function isSessionRead(request: Request): boolean {
@@ -41,25 +70,34 @@ export function isSessionRead(request: Request): boolean {
  * cookie — вырезаем все сессионные cookie ответа; очистка проходит только
  * одна, без установок (`clean()` при выходе или битой cookie).
  *
+ * При временном сбое БД (`stripAll: true`) вырезаются вообще все сессионные
+ * cookie, включая очищающие: действующую cookie нельзя удалять из-за таймаута.
+ *
  * Опоздавшая очистка (чтение ушло с битой cookie до входа, ответ пришёл
  * после) способна снять и свежий токен. Цена принята: лечится перезагрузкой
  * или повторным входом, тогда как без очистки битая cookie не уходит вовсе.
  */
-export function withoutSessionCookies(response: Response): Response {
+export function withoutSessionCookies(
+  response: Response,
+  options?: { stripAll?: boolean; status?: number }
+): Response {
   const headers = new Headers(response.headers);
   headers.delete("Set-Cookie");
   const cookies = response.headers.getSetCookie();
-  const hasSessionInstall = cookies.some((cookie) => {
-    const session = SESSION_COOKIE.exec(cookie);
-    return session !== null && session[3] !== "";
-  });
+  const hasSessionInstall =
+    options?.stripAll === true ||
+    cookies.some((cookie) => {
+      const session = SESSION_COOKIE.exec(cookie);
+      return session !== null && session[3] !== "";
+    });
   for (const cookie of cookies) {
     const session = SESSION_COOKIE.exec(cookie);
     if (session === null || !hasSessionInstall) headers.append("Set-Cookie", cookie);
   }
+  const status = options?.status ?? response.status;
   return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
+    status,
+    statusText: options?.status !== undefined ? "" : response.statusText,
     headers,
   });
 }
