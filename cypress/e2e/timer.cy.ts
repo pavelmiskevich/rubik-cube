@@ -31,7 +31,10 @@ describe("Рабочий экран", () => {
         cy.get('[data-testid="scramble"]')
           .invoke("text")
           .should((next) => {
-            expect(next).to.match(/^[UDLRFB]['2]?( [UDLRFB]['2]?){19}$/);
+            // 12–30 — эмпирический диапазон длин shortSolver (спека #130):
+            // почти все положения 22–26 ходов; редкое далёкое положение на
+            // медленной машине теоретически может выйти за край.
+            expect(next).to.match(/^[UDLRFB]['2]?( [UDLRFB]['2]?){11,29}$/);
             expect(next).to.not.equal(first);
           });
       });

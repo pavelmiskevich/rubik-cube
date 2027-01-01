@@ -1,10 +1,10 @@
 /**
- * Random-move scramble generator for the 3x3x3.
- *
- * Note this is not a WCA *competition* scrambler: those use random-state
- * scrambles (TNoodle) so every position is equally likely. Random moves are
- * the standard choice for practice, and follow the same notation and the same
- * two redundancy rules below.
+ * Учебный генератор случайных ходов для 3x3x3: нотация и правила
+ * избыточности — те же, что на стартах, но положение распределяется
+ * не равномерно. Честный random-state («как на официальных стартах»)
+ * живёт в `src/lib/cube/randomStateScrambler.ts` — его выдаёт экран
+ * таймера. Этот генератор остаётся учебным инвентарём и тестовой
+ * основой движка скрамблов.
  */
 
 /** Opposite faces sit next to each other so `face >> 1` is the axis. */

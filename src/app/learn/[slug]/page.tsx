@@ -28,9 +28,13 @@ export async function generateMetadata({
   const { slug } = await params;
   const lesson = getLesson(slug);
 
-  return {
-    title: lesson ? `${lesson.title} | RubikPlatform` : "Урок не найден | RubikPlatform",
-  };
+  /*
+    «| RubikPlatform» дописывает template из layout, здесь только короткое
+    имя; в поисковый сниппет уходит summary урока (#128).
+  */
+  return lesson
+    ? { title: lesson.title, description: lesson.summary }
+    : { title: "Урок не найден" };
 }
 
 export default async function LessonPage({
